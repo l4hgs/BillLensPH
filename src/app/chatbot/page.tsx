@@ -15,7 +15,6 @@ import {
   Send,
   Square,
   Trash2,
-  User,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -137,13 +136,13 @@ export default function ChatbotPage() {
   }, [selectedAudit]);
 
   return (
-    <div className="fixed inset-x-0 top-[60px] sm:top-[68px] bottom-[88px] lg:bottom-0 z-10 flex flex-col px-4 sm:px-6 lg:px-10 xl:px-14 pt-0 pb-3 sm:pb-5 lg:pb-7 bg-[#F8FAFC] overflow-x-hidden">
+    <div className="fixed inset-x-0 top-[60px] sm:top-[68px] bottom-[80px] lg:bottom-0 z-10 flex flex-col px-3 sm:px-6 lg:px-10 xl:px-14 pt-0 pb-2 sm:pb-5 lg:pb-7 bg-[#F8FAFC] overflow-x-hidden">
       {/* Scrollable Conversation Area (No Top Header for Maximum Room) */}
       <div
         ref={scrollContainerRef}
         className={cn(
-          "flex-1 min-h-0 overflow-y-auto scrollbar-none pt-1 pb-4 sm:pb-6 scroll-smooth",
-          messages.length === 0 ? "flex flex-col" : "space-y-4"
+          "flex-1 min-h-0 overflow-y-auto scrollbar-none pt-1 pb-3 sm:pb-6 scroll-smooth",
+          messages.length === 0 ? "flex flex-col" : "space-y-3 sm:space-y-4"
         )}
       >
         {messages.length === 0 && (
@@ -210,35 +209,15 @@ export default function ChatbotPage() {
             <div
               key={msg.id}
               className={cn(
-                "flex items-start gap-2.5 max-w-4xl mx-auto w-full motion-reduce:animate-none",
-                isUser ? "flex-row-reverse animate-msg-user" : "flex-row animate-msg-billy"
+                "flex max-w-4xl mx-auto w-full motion-reduce:animate-none",
+                isUser
+                  ? "justify-end animate-msg-user"
+                  : "justify-start animate-msg-billy"
               )}
             >
               <div
                 className={cn(
-                  "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold mt-0.5",
-                  isUser
-                    ? "bg-slate-900 text-white"
-                    : "bg-blue-50 border border-blue-200/80 p-0.5"
-                )}
-              >
-                {isUser ? (
-                  <User className="h-3.5 w-3.5" />
-                ) : (
-                  <Image
-                    src="/billy.png"
-                    alt="Billy"
-                    width={20}
-                    height={20}
-                    className="w-4 h-4 object-contain"
-                    style={{ width: "auto", height: "auto" }}
-                  />
-                )}
-              </div>
-
-              <div
-                className={cn(
-                  "max-w-[85%] sm:max-w-3xl min-w-0 break-words rounded-2xl px-4 py-2.5 text-xs sm:text-sm leading-relaxed",
+                  "max-w-[92%] sm:max-w-3xl min-w-0 break-words rounded-2xl px-3.5 py-2 sm:px-4 sm:py-2.5 text-xs sm:text-sm leading-relaxed",
                   isUser
                     ? "rounded-tr-sm bg-[#2563EB] text-white"
                     : "rounded-tl-sm border border-slate-200/80 bg-white text-slate-900"
@@ -265,18 +244,8 @@ export default function ChatbotPage() {
           <div
             role="status"
             aria-live="polite"
-            className="flex items-start gap-2.5 max-w-4xl mx-auto w-full"
+            className="flex justify-start max-w-4xl mx-auto w-full"
           >
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-50 border border-blue-200/80 p-0.5 mt-0.5">
-              <Image
-                src="/billy.png"
-                alt="Billy"
-                width={20}
-                height={20}
-                className="w-4 h-4 object-contain"
-                style={{ width: "auto", height: "auto" }}
-              />
-            </div>
             <div className="rounded-2xl rounded-tl-sm border border-slate-200/80 bg-white px-4 py-2.5 text-xs text-slate-500">
               <span className="inline-flex items-center gap-2">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2563EB]" />
@@ -317,10 +286,10 @@ export default function ChatbotPage() {
       </div>
 
       {/* Pinned Bottom Bar: Context Row Above Input + Open Studio at Upper Right */}
-      <div className="shrink-0 border-t border-slate-200/80 pt-2.5 space-y-2">
+      <div className="shrink-0 border-t border-slate-200/80 pt-2 sm:pt-2.5 space-y-1.5 sm:space-y-2">
         {(audits.length > 0 || selectedAudit || messages.length > 0) && (
-          <div className="flex items-center justify-between gap-2 max-w-4xl mx-auto w-full">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-1.5 sm:gap-2 max-w-4xl mx-auto w-full">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
               {audits.length > 0 && (
                 <SelectMenu
                   id="chatbot-bill-select"
@@ -344,12 +313,13 @@ export default function ChatbotPage() {
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               {messages.length > 0 && (
                 <button
                   type="button"
+                  aria-label="Clear chat"
                   onClick={() => setShowClearConfirm(true)}
-                  className="inline-flex cursor-pointer items-center gap-1 min-h-[44px] min-w-[44px] justify-center px-2.5 rounded-full text-xs font-semibold text-slate-500 hover:text-rose-600 hover:bg-rose-50/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                  className="inline-flex cursor-pointer items-center gap-1 min-h-[44px] min-w-[44px] justify-center px-2 sm:px-2.5 rounded-full text-xs font-semibold text-slate-500 hover:text-rose-600 hover:bg-rose-50/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">Clear chat</span>
@@ -359,9 +329,10 @@ export default function ChatbotPage() {
               {selectedAudit && (
                 <Link
                   href={`/audits/${selectedAudit.id}`}
-                  className="inline-flex items-center gap-1 min-h-[44px] px-2.5 text-xs font-semibold text-[#2563EB] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-lg whitespace-nowrap"
+                  className="inline-flex items-center gap-1 min-h-[44px] px-2 sm:px-2.5 text-xs font-semibold text-[#2563EB] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-lg whitespace-nowrap"
                 >
-                  <span>Open Studio</span>
+                  <span className="sm:hidden">Studio</span>
+                  <span className="hidden sm:inline">Open Studio</span>
                   <ExternalLink className="h-3 w-3" />
                 </Link>
               )}
@@ -371,7 +342,7 @@ export default function ChatbotPage() {
 
         <form
           onSubmit={handleFormSubmit}
-          className="flex items-center gap-2 max-w-4xl mx-auto w-full"
+          className="flex items-center gap-1.5 sm:gap-2 max-w-4xl mx-auto w-full"
         >
           <input
             type="text"
@@ -380,7 +351,7 @@ export default function ChatbotPage() {
             placeholder="Ask Billy about hospital bills, PhilHealth case rates, or discounts..."
             aria-label="Message Billy"
             disabled={isStreaming}
-            className="min-h-[44px] flex-1 rounded-full border border-slate-200/90 bg-white px-4 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 disabled:opacity-60 transition-colors"
+            className="min-h-[44px] min-w-0 flex-1 rounded-full border border-slate-200/90 bg-white px-3.5 sm:px-4 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 disabled:opacity-60 transition-colors"
           />
           {isStreaming ? (
             <Button
@@ -388,7 +359,7 @@ export default function ChatbotPage() {
               variant="secondary"
               size="sm"
               onClick={() => stop()}
-              className="min-h-[44px] shrink-0 rounded-full px-5 text-xs font-bold"
+              className="min-h-[44px] shrink-0 rounded-full px-3.5 sm:px-5 text-xs font-bold"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
               <span>Stop</span>
@@ -399,7 +370,7 @@ export default function ChatbotPage() {
               variant="primary"
               size="sm"
               disabled={!input.trim()}
-              className="min-h-[44px] shrink-0 rounded-full px-5 text-xs font-bold"
+              className="min-h-[44px] shrink-0 rounded-full px-3.5 sm:px-5 text-xs font-bold"
             >
               <Send className="h-3.5 w-3.5" />
               <span>Send</span>
@@ -407,7 +378,7 @@ export default function ChatbotPage() {
           )}
         </form>
 
-        <p className="text-center text-[10px] sm:text-[11px] text-slate-400">
+        <p className="text-center text-[10px] sm:text-[11px] leading-tight text-slate-400">
           Guidance is for hospital billing audit and financial assistance
           navigation only, not formal medical or legal advice.
         </p>

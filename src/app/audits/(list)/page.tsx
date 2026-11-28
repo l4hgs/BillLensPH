@@ -542,14 +542,14 @@ export default function DocumentArchivePage() {
                 {/* Row Navigation Link to Audit Studio */}
                 <Link
                   href={`/audits/${doc.id}`}
-                  className="flex-1 min-w-0 flex items-center justify-between gap-3 sm:gap-4 py-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
+                  className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4 py-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
                 >
                   <div className="space-y-1.5 flex-1 min-w-0">
-                    <h4 className="font-bold text-sm sm:text-base text-slate-900 truncate group-hover:text-[#2563EB] transition-colors">
+                    <h4 className="font-bold text-sm sm:text-base text-slate-900 line-clamp-2 sm:truncate group-hover:text-[#2563EB] transition-colors">
                       {doc.facility}
                     </h4>
 
-                    <p className="text-[11px] sm:text-xs text-slate-500 font-medium font-mono truncate">
+                    <p className="text-[11px] sm:text-xs text-slate-500 font-medium font-mono leading-snug sm:truncate">
                       {doc.fileSize} • {doc.fileType} • {doc.dateText}
                     </p>
 
@@ -578,7 +578,7 @@ export default function DocumentArchivePage() {
                     </div>
                   </div>
 
-                  <span className="font-black text-sm sm:text-base text-slate-900 shrink-0 font-mono tabular-nums text-right">
+                  <span className="font-black text-sm sm:text-base text-slate-900 shrink-0 font-mono tabular-nums sm:text-right">
                     {doc.total > 0 ? formatPHP(doc.total) : "Pending OCR"}
                   </span>
                 </Link>
@@ -593,7 +593,7 @@ export default function DocumentArchivePage() {
                   }}
                   aria-label={`Delete audit for ${doc.facility}`}
                   title={`Delete audit for ${doc.facility}`}
-                  className="min-w-[44px] min-h-[44px] shrink-0 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50/70 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                  className="min-w-[44px] min-h-[44px] shrink-0 self-start sm:self-center flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50/70 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
