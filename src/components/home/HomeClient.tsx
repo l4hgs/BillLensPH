@@ -1123,7 +1123,7 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
             <span className="text-2xl sm:text-3xl font-black font-mono text-[#2563EB] block">02</span>
             <h3 className="text-sm sm:text-base font-bold text-slate-900">Cross-Check the Law</h3>
             <p className="text-xs text-slate-600 leading-relaxed font-normal">
-              Every item is tested against 9,400+ PhilHealth case rates, DOH Drug Price References, and statutory tax rules.
+              Every item is tested against 8,900+ PhilHealth case rates, DOH Drug Price References, and statutory tax rules.
             </p>
           </ScrollReveal>
 

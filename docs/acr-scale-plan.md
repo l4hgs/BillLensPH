@@ -1,7 +1,19 @@
-# BillLens PH — 9,000+ PhilHealth ACR Scale-Up Plan
+# BillLens PH — 8,900+ PhilHealth ACR Scale-Up Plan
 
-*Created: November 29, 2026*  
-*Status: Implemented & Live (8,900 active verified ACR rows + 17 historical rows, 0 unverified AI rows)*
+> [!NOTE]
+> **Created:** November 29, 2026  
+> **Status:** Implemented & Live (`8,900` active verified ACR rows + `17` historical rows, `0` unverified AI rows)
+
+---
+
+## Table of Contents
+
+- [1. Objective & Motivation](#1-objective--motivation)
+- [2. Architecture & Implementation Breakdown](#2-architecture--implementation-breakdown)
+- [3. Verification Plan](#3-verification-plan)
+- [Related Documentation](#related-documentation)
+
+---
 
 ## 1. Objective & Motivation
 
@@ -39,7 +51,7 @@ This plan upgrades BillLens PH across four layers: **Postgres indexes & schema**
   - `.csv` (with quoted-field support) and `.json` (array or `{ packages: [...] }`).
   - Columns/fields: `case_code`, `procedure_keyword`, `total_case_rate`, optional `hci_fee`, optional `prof_fee`, optional `category`, optional `inclusive_items`, optional `source_url`.
 - **Normalization & Split Logic**:
-  - Applies the exact same official split rules as `reconcilePackageSplit()` in [packageCatalog.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/packageCatalog.ts):
+  - Applies the exact same official split rules as `reconcilePackageSplit()` in [`src/lib/packageCatalog.ts`](../src/lib/packageCatalog.ts):
     - Preserves explicit `hci_fee` + `prof_fee` when provided.
     - Derives **60% HCI / 40% PF** for numeric RVS surgical codes and **70% HCI / 30% PF** for alphanumeric ICD-10 medical codes when only `total_case_rate` is supplied.
   - Infers `category` deterministically when omitted and populates baseline `inclusive_items` when omitted.
@@ -48,13 +60,13 @@ This plan upgrades BillLens PH across four layers: **Postgres indexes & schema**
   - Before upserting each 500-row batch (using `SUPABASE_SERVICE_ROLE_KEY`), closes out prior active rows for those `case_code`s (`effective_to = effective_from - 1 day`, `superseded_by = <circular>`) where `effective_from < new_effective_from` and `(effective_to IS NULL OR effective_to >= new_effective_from)`.
   - Upserts in deterministic **500-row batches** with `onConflict: "case_code,effective_from"`.
   - `--dry-run` validates, normalizes, and prints a summary (row count, split breakdown, category counts, sample rows) without writing to Supabase.
-- Add `"import:acr": "node scripts/import-acr-bulk.mjs"` to [package.json](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/package.json).
+- Add `"import:acr": "node scripts/import-acr-bulk.mjs"` to [`package.json`](../package.json).
 
 ---
 
 ### Phase 3: Server-Side Paginated `GET /api/rates` & `/rates` UI
 
-#### `GET /api/rates` ([src/app/api/rates/route.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/api/rates/route.ts))
+#### `GET /api/rates` ([`src/app/api/rates/route.ts`](../src/app/api/rates/route.ts))
 - Query parameters:
   - `q`: optional search string (matches `case_code ILIKE '%q%'` or `procedure_keyword ILIKE '%q%'` or `circular_number ILIKE '%q%'`).
   - `category`: optional category filter (`All` or one of `Surgical | Medical | Cardiovascular | Maternal | Renal | General`).
@@ -75,7 +87,7 @@ This plan upgrades BillLens PH across four layers: **Postgres indexes & schema**
   ```
 - Fetches `package_item_aliases` only for the returned page's `package_id`s (`.in("package_id", pageIds)`).
 
-#### `/rates` Directory UI ([src/app/rates/page.tsx](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/rates/page.tsx))
+#### `/rates` Directory UI ([`src/app/rates/page.tsx`](../src/app/rates/page.tsx))
 - Replaces direct browser `loadPackageCatalog(supabase)` full-table load with debounced `fetch("/api/rates?...")` calls on search, category, `showHistorical`, or page changes.
 - Resets `page` to `1` whenever `searchQuery`, `selectedCategory`, or `showHistorical` changes.
 - Renders `RatesCatalogSkeleton` during page/filter fetches and adds a clean editorial pagination bar (`Previous` / `Page X of Y` / `Next`) at the bottom of the directory.
@@ -96,12 +108,12 @@ This plan upgrades BillLens PH across four layers: **Postgres indexes & schema**
 
 #### Callers Upgraded from `loadPackageCatalog()`
 | Caller | File | Targeted Lookup Strategy |
-| --- | --- | --- |
-| OCR Pipeline | [src/app/api/audit/ocr/route.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/api/audit/ocr/route.ts) | Run Gemini Vision OCR first, then call `loadCandidatePackagesForBill` with extracted `case_rate_codes_detected` + `primary_diagnosis` / `diagnosis_or_procedure`. |
-| Audit Studio | [src/app/audits/[id]/page.tsx](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/audits/[id]/page.tsx) | Call `loadCandidatePackagesForBill` using the loaded audit's stored `case_rate_codes_detected` and diagnosis. |
-| Negotiation Brief | [src/app/audits/[id]/brief/page.tsx](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/audits/[id]/brief/page.tsx) | Call `loadCandidatePackagesForBill` using the loaded audit's stored codes and diagnosis. |
-| Billy Copilot Chat | [src/app/api/audit/chat/route.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/api/audit/chat/route.ts) | Call `loadCandidatePackagesForBill` when recomputing an audit with overrides. |
-| Circular Compiler | [src/app/api/rates/compile/route.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/api/rates/compile/route.ts) | Call `loadCandidatePackagesForBill({ codes: extractedCodes })` to diff only the codes present in the uploaded circular. |
+| :--- | :--- | :--- |
+| OCR Pipeline | [`src/app/api/audit/ocr/route.ts`](../src/app/api/audit/ocr/route.ts) | Run Gemini Vision OCR first, then call `loadCandidatePackagesForBill` with extracted `case_rate_codes_detected` + `primary_diagnosis` / `diagnosis_or_procedure`. |
+| Audit Studio | [`src/app/audits/[id]/page.tsx`](../src/app/audits/%5Bid%5D/page.tsx) | Call `loadCandidatePackagesForBill` using the loaded audit's stored `case_rate_codes_detected` and diagnosis. |
+| Negotiation Brief | [`src/app/audits/[id]/brief/page.tsx`](../src/app/audits/%5Bid%5D/brief/page.tsx) | Call `loadCandidatePackagesForBill` using the loaded audit's stored codes and diagnosis. |
+| Billy Copilot Chat | [`src/app/api/audit/chat/route.ts`](../src/app/api/audit/chat/route.ts) | Call `loadCandidatePackagesForBill` when recomputing an audit with overrides. |
+| Circular Compiler | [`src/app/api/rates/compile/route.ts`](../src/app/api/rates/compile/route.ts) | Call `loadCandidatePackagesForBill({ codes: extractedCodes })` to diff only the codes present in the uploaded circular. |
 
 ---
 
@@ -116,3 +128,13 @@ This plan upgrades BillLens PH across four layers: **Postgres indexes & schema**
    - `npm run lint` (0 errors)
    - `npm test` (all Vitest suites passing)
    - `npm run import:acr -- --file supabase/seeds/philhealth_catalog.json --circular PC-2024-0037 --effective-from 2025-01-01 --dry-run` (smoke test)
+
+---
+
+## Related Documentation
+
+- [Feature & Architecture Walkthrough](./features.md)
+- [Technical & Healthcare Glossary](./glossary.md)
+- [Frequently Asked Questions (Q&A)](./qna.md)
+- [Collaborator Environment & Setup Guide](./setup.md)
+- [Project Status](./status.md)

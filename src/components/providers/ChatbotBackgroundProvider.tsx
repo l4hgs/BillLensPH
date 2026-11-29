@@ -56,8 +56,10 @@ export function ChatbotBackgroundProvider({
   const [input, setInput] = useState("");
   const [hasUnreadMessage, setHasUnreadMessage] = useState(false);
   const isHydratedRef = useRef(false);
+  const hasInitializedSelectionRef = useRef(false);
 
-  // Fetch recent audited statements for hospital context
+  // Fetch recent audited statements for hospital context (initial mount only so
+  // explicitly selecting "" / General Billing Context never snaps back).
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -87,12 +89,13 @@ export function ChatbotBackgroundProvider({
         }));
 
         setAudits(mapped);
-        if (!selectedAuditId) {
+        if (!hasInitializedSelectionRef.current) {
+          hasInitializedSelectionRef.current = true;
           const firstAnalyzed = mapped.find((a) => a.audit_results !== null);
           if (firstAnalyzed) {
-            setSelectedAuditId(firstAnalyzed.id);
+            setSelectedAuditId((prev) => prev || firstAnalyzed.id);
           } else if (mapped[0]) {
-            setSelectedAuditId(mapped[0].id);
+            setSelectedAuditId((prev) => prev || mapped[0].id);
           }
         }
       } catch {
@@ -103,7 +106,7 @@ export function ChatbotBackgroundProvider({
     return () => {
       cancelled = true;
     };
-  }, [supabase, selectedAuditId]);
+  }, [supabase]);
 
   const selectedAudit = useMemo(
     () => audits.find((a) => a.id === selectedAuditId) ?? null,

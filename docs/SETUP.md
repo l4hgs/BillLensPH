@@ -4,6 +4,18 @@ Welcome to **BillLens PH**! This guide walks you through setting up your local d
 
 ---
 
+## Table of Contents
+
+- [1. Prerequisites](#1-prerequisites)
+- [2. Clone & Install Dependencies](#2-clone--install-dependencies)
+- [3. Configure Environment Variables (`.env.local`)](#3-configure-environment-variables-envlocal)
+- [4. Database, Storage & Catalog Setup (Fresh Supabase Projects)](#4-database-storage--catalog-setup-fresh-supabase-projects)
+- [5. Authentication Configuration (Google OAuth & Email)](#5-authentication-configuration-google-oauth--email)
+- [6. Running & Verifying Locally](#6-running--verifying-locally)
+- [Related Documentation](#related-documentation)
+
+---
+
 ## 1. Prerequisites
 
 Ensure the following tools are installed on your machine:
@@ -48,7 +60,8 @@ SUPABASE_SERVICE_ROLE_KEY=<your-service-role-key>
 GEMINI_API_KEY=<your-gemini-api-key>
 ```
 
-> **Important:** Never commit `.env.local` or `/data/` to Git. Both are listed in `.gitignore`.
+> [!IMPORTANT]
+> Never commit `.env.local` or `/data/` to Git. Both are listed in `.gitignore`.
 
 ---
 
@@ -69,7 +82,7 @@ For a **brand-new Supabase instance**, open **Supabase Dashboard → SQL Editor*
 10. `010_sync_2025_cardiac_dialysis_and_dedup.sql` — Deduplicates AI rows & syncs `93458`, `92920`, `90935`
 11. `011_acr_scale_indexes.sql` — `pg_trgm`, `category` column + backfill, and scale indexes
 
-Then seed baseline rates or import the full PhilHealth Circular No. 2024-0037 Annex CSVs (see [acr_scale_plan.md](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/docs/acr_scale_plan.md)):
+Then seed baseline rates or import the full PhilHealth Circular No. 2024-0037 Annex CSVs (see [acr-scale-plan.md](./acr-scale-plan.md)):
 
 ```bash
 # Baseline seed (18 core packages + aliases)
@@ -106,8 +119,18 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 | `npm run build` | Builds the production bundle |
 | `npm run start` | Runs the compiled production server |
 | `npm run lint` | Runs ESLint across the codebase |
-| `npm test` | Runs the full Vitest test suite (`58` tests across `8` files) |
+| `npm test` | Runs the full Vitest test suite (`61` tests across `8` files) |
 | `npx tsc --noEmit` | Runs full TypeScript type checking |
 | `npm run seed:packages` | Syncs the 18 baseline packages & aliases |
 | `npm run import:acr -- ...` | Bulk-imports PhilHealth ACR CSV/JSON annexes in 500-row batches |
 | `npm run cleanup:ai-rates -- --dry-run` | Audits/removes unverified AI-discovered rows from `philhealth_packages` |
+
+---
+
+## Related Documentation
+
+- [Feature & Architecture Walkthrough](./features.md)
+- [Technical & Healthcare Glossary](./glossary.md)
+- [Frequently Asked Questions (Q&A)](./qna.md)
+- [PhilHealth ACR Scale-Up Plan](./acr-scale-plan.md)
+- [Project Status](./status.md)

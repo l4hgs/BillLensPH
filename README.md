@@ -16,6 +16,8 @@
     &middot;
     <a href="#screenshots">Screenshots</a>
     &middot;
+    <a href="#documentation">Documentation</a>
+    &middot;
     <a href="#getting-started">Getting Started</a>
     &middot;
     <a href="#key-screens--workflows">Key Screens</a>
@@ -38,6 +40,7 @@
 - [Overview](#overview)
 - [Screenshots](#screenshots)
 - [Key Screens & Workflows](#key-screens--workflows)
+- [Documentation](#documentation)
 - [Tech Stack](#tech-stack)
 - [Project Structure](#project-structure)
 - [Getting Started](#getting-started)
@@ -48,12 +51,13 @@
 
 ## Overview
 
-**BillLens PH** translates complex Philippine hospital Itemized Statements of Account (ISAs) and Statements of Account (SOAs) into transparent, line-by-line financial audits.
+**BillLens PH** translates complex Philippine hospital Itemized Statements of Account (ISAs) and Statements of Account (SOAs) into transparent, line-by-line financial audits using a **Hybrid Neuro-Symbolic Architecture**—Google Gemini Vision handles perception while deterministic TypeScript rules handle every peso of math (verified by **61 automated Vitest tests**).
 
-- **PhilHealth Case Rate Verification:** Cross-references procedures and diagnoses against **8,900+ verified official PhilHealth All-Case-Rates (ACR)** packages (Annex A ICD-10 + Annex B RVS), including **Circular 2024-0037** (+50% ACR) tariff updates and HCI/PF splits.
+- **PhilHealth Case Rate Verification:** Cross-references procedures and diagnoses against **8,900+ verified official PhilHealth All-Case-Rates (ACR)** packages (Annex A ICD-10 + Annex B RVS), including **Circular 2024-0037** (+50% ACR) tariff updates, historical pre-2025 circular time travel, and explicit HCI/PF splits.
 - **Anti-Unbundling Enforcement:** Flags routine operating room supplies, basic packs, and standard medications that are prohibited from separate out-of-pocket billing when bundled into a claimed case rate.
-- **Statutory Discount Sequencing:** Enforces legal deduction order under **RA 9994** (Expanded Senior Citizens Act), **RA 10754** (PWD Act), and **NIRC Sec. 109(G)** (12% VAT exemption followed by 20% discount prior to PhilHealth deduction).
-- **A4 Negotiation & Subsidy Briefs:** Generates formal, print-ready hospital billing dispute letters and **Malasakit Center (RA 11463)** assistance briefs.
+- **Statutory Discount Sequencing:** Enforces legal deduction order under **RA 9994** (Expanded Senior Citizens Act), **RA 10754** (PWD Act), and **NIRC Sec. 109(G)** (12% VAT exemption → 20% discount → PhilHealth deduction last per **PhilHealth Advisory 2023-0036**).
+- **Billy AI Copilot (Taglish):** Context-aware billing and subsidy navigator guiding families on PhilHealth ACR, **Malasakit Centers (RA 11463)**, **DSWD AICS**, **PCSO MAP**, and **DOH MAIP**—with a switchable General Billing Context.
+- **A4 Negotiation & Subsidy Briefs:** Generates formal, print-ready hospital billing dispute letters and Malasakit Center assistance briefs.
 
 ---
 
@@ -94,13 +98,28 @@
 | Screen                 | Route                                                           | Purpose                                                                                                                                                                                        |
 | :--------------------- | :-------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Landing Page**       | [`/`](https://billlens-ph-rccocantos.vercel.app/)               | Public marketing overview with an interactive convex magnifying-lens hero, scroll-reactive vector backdrop, and statutory inspection showcase.                                                 |
-| **Scan Hub**           | [`/scanner`](https://billlens-ph-rccocantos.vercel.app/scanner) | Auth-gated camera capture and multi-page dropzone with client-side WebP/JPEG compression, pre-scan PhilHealth/ward parameters, and persistent background OCR/audit progress.                   |
+| **Scan Hub**           | [`/scanner`](https://billlens-ph-rccocantos.vercel.app/scanner) | Auth-gated camera capture and multi-page dropzone with client-side `1600px` WebP/JPEG compression, pre-scan PhilHealth/ward parameters, `HTTP 422` non-bill rejection gate, and persistent background OCR/audit progress. |
 | **Audits**             | [`/audits`](https://billlens-ph-rccocantos.vercel.app/audits)   | Searchable, time-filtered list (`Today`, `This week`, `Older`, `All Documents`) of audited statements with total protection savings, thumbnails, and layout-matched skeletons.                 |
 | **Audit Studio**       | `/audits/[id]`                                                  | Split-screen statement viewer paired with 4-tier Traffic-Light categorization (`Fully Covered`, `Review-Worthy`, `Verify Items`, `Out-of-Pocket`), inline overrides, and **Ask Billy** drawer. |
 | **Negotiation Brief**  | `/audits/[id]/brief`                                            | Formal A4 portrait printable (`@media print`) dispute and Malasakit Center cover letter with signatory customization and plain-text copy.                                                      |
 | **PhilHealth Rates**   | [`/rates`](https://billlens-ph-rccocantos.vercel.app/rates)     | Server-side paginated directory of 8,900+ verified PhilHealth ACR packages with category tabs, expired pre-2025 rate toggle, AI discovery, and admin Circular Compiler.                        |
-| **AI Chatbot (Billy)** | [`/chatbot`](https://billlens-ph-rccocantos.vercel.app/chatbot) | Full-height (`dvh`-aware) conversational billing navigator grounded in Philippine healthcare rules and optional active statement context.                                                      |
+| **AI Chatbot (Billy)** | [`/chatbot`](https://billlens-ph-rccocantos.vercel.app/chatbot) | Full-height (`dvh`-aware) conversational billing navigator responding in warm Taglish by default, with switchable General Billing Context, active audit grounding, and `sessionStorage` privacy. |
 | **Profile & Account**  | [`/auth`](https://billlens-ph-rccocantos.vercel.app/auth)       | Single-screen Sign In / Create Account view (Google OAuth & Email) and saved member defaults for contributor category, ward type, MDR/PIN, and facility level.                                 |
+
+---
+
+## Documentation
+
+Detailed technical, security, setup, and Philippine healthcare reference guides live in [`docs/`](./docs):
+
+| Guide | Description |
+| :--- | :--- |
+| [Feature & Architecture Walkthrough](./docs/features.md) | Deep dive into Scan Hub OCR, Audit Workspace HCI/PF splits, 8,900+ ACR directory, Billy Copilot, and eligibility defaults. |
+| [Technical & Healthcare Glossary](./docs/glossary.md) | Reference definitions for AI/token-efficiency, Postgres/search, RA 10173 security, and Philippine healthcare billing terms. |
+| [Frequently Asked Questions (Q&A)](./docs/qna.md) | Answers on Hybrid Neuro-Symbolic architecture, prompt-injection/upload defenses, and Senior/PWD/NBB billing rules. |
+| [Collaborator Environment & Setup Guide](./docs/setup.md) | Step-by-step local setup, Supabase migrations (`001`–`011`), Google OAuth config, and ACR bulk import commands. |
+| [8,900+ PhilHealth ACR Scale-Up Plan](./docs/acr-scale-plan.md) | Architecture for `pg_trgm` indexing, bulk CLI ingestion, server-side pagination, and targeted candidate querying. |
+| [Project Status](./docs/status.md) | Current deployment state, applied migrations, API route inventory, and automated verification ledger (`61` Vitest tests). |
 
 ---
 
@@ -120,18 +139,25 @@
 
 ```text
 BillLensPH/
-├── public/                                 # Brand logos (logo-header.png, logo-wordmark.png), Billy assets & icons
-├── supabase/                               # Reproducible SQL migrations & PhilHealth ACR seed data
+├── docs/                                   # Architecture walkthrough, glossary, Q&A, setup, ACR plan & status
+├── public/                                 # Brand logos, screenshots, Billy assets & icons
+├── supabase/migrations/                    # Reproducible SQL migrations (001–011) & PhilHealth ACR seed data
 ├── scripts/
-│   └── seed-packages.mjs                   # PhilHealth case rate catalog seeding script
+│   ├── import-acr-bulk.mjs                 # Deterministic 500-row batch PhilHealth ACR CSV/JSON importer
+│   ├── parse-acr-pdf.py                    # Official PhilHealth Annex A & B PDF parser (pdfplumber)
+│   ├── cleanup-unverified-ai.mjs           # Catalog audit & unverified AI row cleanup CLI
+│   └── seed-packages.mjs                   # Baseline 18-package PhilHealth ACR seed script
 └── src/
     ├── app/
     │   ├── (auth)/auth/page.tsx            # Server entry for Sign In / Create Account & Profile defaults
     │   ├── api/
-    │   │   ├── audit/ocr/route.ts          # Multimodal Gemini Vision OCR & audit engine endpoint
-    │   │   ├── audit/chat/route.ts         # Context-injected Billy streaming chat endpoint
-    │   │   ├── rates/route.ts              # Case rate catalog API
-    │   │   └── rates/discover/route.ts     # AI case rate discovery endpoint
+    │   │   ├── audit/ocr/route.ts          # Multimodal Gemini Vision OCR, 422 bill gate & audit engine
+    │   │   ├── audit/[id]/route.ts         # Ownership-verified audit & Storage deletion endpoint
+    │   │   ├── audit/chat/route.ts         # Taglish Billy streaming chat with <untrusted_bill_data> guards
+    │   │   ├── rates/route.ts              # Server-side paginated ACR catalog API (GET/POST)
+    │   │   ├── rates/discover/route.ts     # AI case rate discovery endpoint
+    │   │   ├── rates/compile/route.ts      # Admin Circular Compiler PDF diff endpoint
+    │   │   └── rates/publish/route.ts      # Admin atomic circular version-chaining publisher
     │   ├── audits/
     │   │   ├── (list)/                     # Document Archive route & route loading skeleton
     │   │   └── [id]/                       # Audit Studio & printable A4 Negotiation Brief routes
@@ -155,21 +181,23 @@ BillLensPH/
     │   └── ui/                             # button, badge, card, select-menu
     ├── lib/
     │   ├── supabase/                       # Browser, Server, Middleware clients & clockSkewFetch
-    │   ├── __tests__/                      # Unit tests (auditEngine.test.ts, chatbotGuardrails.test.ts)
+    │   ├── __tests__/                      # 8 Vitest suites (61 tests: audit math, security, ACR scale, Billy)
     │   ├── auditEngine.ts                  # PhilHealth ACR matching, unbundling & Senior/PWD engine
     │   ├── auditOverrides.ts               # Non-destructive manual override diffing & recalculation
-    │   ├── billingClassification.ts        # Billing line classification helpers
+    │   ├── billingClassification.ts        # Billing line & two-tier VAT classification helpers
     │   ├── caseRateDiscovery.ts            # AI case rate lookup helpers
-    │   ├── chatbotPrompt.ts                # Billy system prompt & Philippine billing guardrails
-    │   ├── gemini.ts                       # Gemini Vision extraction & chat helpers
+    │   ├── chatbotPrompt.ts                # Billy Taglish system prompt & indirect prompt-injection guards
+    │   ├── gemini.ts                       # Gemini Vision extraction, 422 validation & retry helpers
     │   ├── imageCompression.ts             # Client-side canvas downscaler (max 1600px, WebP/JPEG)
     │   ├── itemMatcher.ts                  # ACR inclusion & alias matching
-    │   ├── packageCatalog.ts               # Supabase ACR package loader
+    │   ├── packageCatalog.ts               # Targeted Postgres ACR loader (loadCandidatePackagesForBill)
+    │   ├── rateLimit.ts                    # Per-user sliding-window rate limiter (HTTP 429)
     │   ├── sampleAudits.ts                 # Built-in hospital ISA fixtures
+    │   ├── uploadSecurity.ts               # Magic-byte validation & storage ownership checks
     │   └── utils.ts                        # PHP currency formatting (formatPHP) & class utilities
     ├── types/
     │   └── audit.ts                        # Shared audit, OCR, eligibility & override TypeScript types
-    └── middleware.ts                       # SSR auth session refresh middleware
+    └── middleware.ts                       # SSR auth session refresh & protected route middleware
 ```
 
 ---
@@ -195,7 +223,10 @@ BillLensPH/
    Copy `.env.local.example` to `.env.local` and supply values for:
    - `NEXT_PUBLIC_SUPABASE_URL`
    - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+   - `SUPABASE_SERVICE_ROLE_KEY` *(server-only; used by auth callback cleanup & CLI bulk importers)*
    - `GEMINI_API_KEY`
+
+   For full database migrations (`001`–`011`), Google OAuth configuration, and 8,900+ ACR bulk import steps, see the [Collaborator Environment & Setup Guide](./docs/setup.md).
 
 3. **Run the development server:**
 
@@ -209,7 +240,7 @@ BillLensPH/
 
    ```bash
    npm run lint
-   npm run test
+   npm test
    npx tsc --noEmit
    ```
 
@@ -225,4 +256,5 @@ BillLensPH/
 
 ## Data Privacy & Disclaimer
 
-BillLens PH is designed in alignment with the **Philippine Data Privacy Act of 2012 (RA 10173)**, with user-isolated Row-Level Security and private statement storage (`bill-uploads`). All audit breakdowns, case-rate estimates, and Billy responses are provided for hospital billing transparency and financial assistance navigation only, and do not constitute formal medical, legal, or official PhilHealth adjudication.
+> [!NOTE]
+> BillLens PH is designed in alignment with the **Philippine Data Privacy Act of 2012 (RA 10173)**, featuring user-isolated Row-Level Security, private statement storage (`bill-uploads`), automatic purging of rejected non-bill uploads (`HTTP 422`), and tab-scoped `sessionStorage` chat isolation that wipes on sign-out. All audit breakdowns, case-rate estimates, and Billy responses are provided for hospital billing transparency and financial assistance navigation only, and do not constitute formal medical, legal, or official PhilHealth adjudication.
