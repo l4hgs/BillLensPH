@@ -14,6 +14,8 @@
     &middot;
     <a href="https://github.com/l4hgs/BillLensPH">Repository</a>
     &middot;
+    <a href="#screenshots">Screenshots</a>
+    &middot;
     <a href="#getting-started">Getting Started</a>
     &middot;
     <a href="#key-screens--workflows">Key Screens</a>
@@ -34,6 +36,7 @@
 ## Table of Contents
 
 - [Overview](#overview)
+- [Screenshots](#screenshots)
 - [Key Screens & Workflows](#key-screens--workflows)
 - [Tech Stack](#tech-stack)
 - [Project Structure](#project-structure)
@@ -47,10 +50,37 @@
 
 **BillLens PH** translates complex Philippine hospital Itemized Statements of Account (ISAs) and Statements of Account (SOAs) into transparent, line-by-line financial audits.
 
-- **PhilHealth Case Rate Verification:** Cross-references procedures and diagnoses against official **PhilHealth All-Case-Rates (ACR)** benefit caps, including **Circular 2024-0037+** tariff updates and HCI/PF splits.
+- **PhilHealth Case Rate Verification:** Cross-references procedures and diagnoses against **8,900+ verified official PhilHealth All-Case-Rates (ACR)** packages (Annex A ICD-10 + Annex B RVS), including **Circular 2024-0037** (+50% ACR) tariff updates and HCI/PF splits.
 - **Anti-Unbundling Enforcement:** Flags routine operating room supplies, basic packs, and standard medications that are prohibited from separate out-of-pocket billing when bundled into a claimed case rate.
 - **Statutory Discount Sequencing:** Enforces legal deduction order under **RA 9994** (Expanded Senior Citizens Act), **RA 10754** (PWD Act), and **NIRC Sec. 109(G)** (12% VAT exemption followed by 20% discount prior to PhilHealth deduction).
 - **A4 Negotiation & Subsidy Briefs:** Generates formal, print-ready hospital billing dispute letters and **Malasakit Center (RA 11463)** assistance briefs.
+
+---
+
+## Screenshots
+
+<p align="center">
+  <strong>Interactive Landing Hero &amp; Convex Magnifying Lens</strong><br />
+  <img src="public/screenshots/landing.png" alt="BillLens PH Landing Page Hero" width="100%" />
+</p>
+
+<p align="center">
+  <strong>Audit Studio — Side-by-Side Statement Viewer, Traffic-Light Triage &amp; Ask Billy Drawer</strong><br />
+  <img src="public/screenshots/audit-studio.jpg" alt="BillLens PH Audit Studio" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="66%">
+      <strong>Audited Hospital Statements &amp; Protection Summary</strong><br /><br />
+      <img src="public/screenshots/audits-list.jpg" alt="BillLens PH Audited Hospital Statements" width="100%" />
+    </td>
+    <td align="center" width="34%">
+      <strong>PhilHealth Rates Directory (Mobile)</strong><br /><br />
+      <img src="public/screenshots/rates-mobile.jpg" alt="BillLens PH Mobile PhilHealth Rates Directory" width="240" />
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -58,12 +88,12 @@
 
 | Screen                 | Route                                                           | Purpose                                                                                                                                                                        |
 | :--------------------- | :-------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Home**               | [`/`](https://billlens-ph-rccocantos.vercel.app/)               | Server-hydrated landing overview with an interactive convex magnifying-lens hero and statutory inspection showcase.                                                            |
-| **Scan Hub**           | [`/scanner`](https://billlens-ph-rccocantos.vercel.app/scanner) | Camera capture and multi-page dropzone with client-side WebP/JPEG compression, pre-scan PhilHealth/ward parameters, and persistent background OCR/audit progress.              |
-| **Document Archive**   | [`/audits`](https://billlens-ph-rccocantos.vercel.app/audits)   | Searchable, time-filtered list of audited statements with total protection savings, thumbnails, and layout-matched skeletons.                                                  |
-| **Audit Studio**       | `/audits/[id]`                                                  | Split-screen statement viewer paired with three-tier Traffic-Light categorization, non-destructive line-item overrides, parameter recalculation, and the **Ask Billy** drawer. |
+| **Landing Page**       | [`/`](https://billlens-ph-rccocantos.vercel.app/)               | Public marketing overview with an interactive convex magnifying-lens hero, scroll-reactive vector backdrop, and statutory inspection showcase.                                 |
+| **Scan Hub**           | [`/scanner`](https://billlens-ph-rccocantos.vercel.app/scanner) | Auth-gated camera capture and multi-page dropzone with client-side WebP/JPEG compression, pre-scan PhilHealth/ward parameters, and persistent background OCR/audit progress.   |
+| **Audits**             | [`/audits`](https://billlens-ph-rccocantos.vercel.app/audits)   | Searchable, time-filtered list (`Today`, `This week`, `Older`, `All Documents`) of audited statements with total protection savings, thumbnails, and layout-matched skeletons. |
+| **Audit Studio**       | `/audits/[id]`                                                  | Split-screen statement viewer paired with 4-tier Traffic-Light categorization (`Fully Covered`, `Review-Worthy`, `Verify Items`, `Out-of-Pocket`), inline overrides, and **Ask Billy** drawer. |
 | **Negotiation Brief**  | `/audits/[id]/brief`                                            | Formal A4 portrait printable (`@media print`) dispute and Malasakit Center cover letter with signatory customization and plain-text copy.                                      |
-| **PhilHealth Rates**   | [`/rates`](https://billlens-ph-rccocantos.vercel.app/rates)     | Searchable All-Case-Rates directory showing fixed benefit caps, HCI/PF splits, mandatory bundled inclusions, and AI-assisted rate discovery.                                   |
+| **PhilHealth Rates**   | [`/rates`](https://billlens-ph-rccocantos.vercel.app/rates)     | Server-side paginated directory of 8,900+ verified PhilHealth ACR packages with category tabs, expired pre-2025 rate toggle, AI discovery, and admin Circular Compiler.        |
 | **AI Chatbot (Billy)** | [`/chatbot`](https://billlens-ph-rccocantos.vercel.app/chatbot) | Full-height (`dvh`-aware) conversational billing navigator grounded in Philippine healthcare rules and optional active statement context.                                      |
 | **Profile & Account**  | [`/auth`](https://billlens-ph-rccocantos.vercel.app/auth)       | Single-screen Sign In / Create Account view (Google OAuth & Email) and saved member defaults for contributor category, ward type, MDR/PIN, and facility level.                 |
 
