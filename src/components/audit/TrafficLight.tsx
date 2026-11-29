@@ -264,6 +264,10 @@ export function TrafficLightSummary({
           const tab = {
             id: tier,
             label: TIER_META[tier].label,
+            tabLabel:
+              tier === "itemized_verification"
+                ? "Verify Items"
+                : TIER_META[tier].label,
             description: TIER_META[tier].description,
             count: found?.count ?? 0,
             amount: found?.amount ?? 0,
@@ -292,7 +296,7 @@ export function TrafficLightSummary({
               <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-bold min-w-0">
                   <span className={cn("h-2 w-2 rounded-full shrink-0", tab.dot)} />
-                  <span className="truncate">{tab.label}</span>
+                  <span className="truncate">{tab.tabLabel}</span>
                 </span>
                 <span
                   className={cn(

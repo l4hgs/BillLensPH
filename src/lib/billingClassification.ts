@@ -101,6 +101,8 @@ export type SoaCreditKind = "statutory_discount" | "philhealth" | "payment";
 
 const STATUTORY_CREDIT_PATTERN =
   /\b(senior(\s+citizens?)?|sc|pwd|osca|pdao|ra\s*9994|ra\s*10754)\b[\s\S]*\bdisc(ount)?s?\b|\bdisc(ount)?s?\b[\s\S]*\b(senior|sc|pwd)\b/i;
+const VAT_EXEMPTION_CREDIT_PATTERN =
+  /^\s*(less[:\s-]*)?(12%?\s*)?vat\s*(exemption|exempt(\s+discount)?|deduction|relief)\b/i;
 const PHILHEALTH_CREDIT_PATTERN =
   /^\s*(less[:\s-]*)?phil\s*-?\s*health\b(?![\s\S]*\b(lab|test|x-?ray)\b)/i;
 const PAYMENT_CREDIT_PATTERN =
@@ -108,13 +110,18 @@ const PAYMENT_CREDIT_PATTERN =
 
 /**
  * Detects rows from the SOA `PAYMENT/CN` column (Senior/PWD discount credits,
- * PhilHealth deductions, cash/HMO payments). These are credits, never
- * chargeable line items.
+ * 12% VAT exemption credits, PhilHealth deductions, cash/HMO payments).
+ * These are credits, never chargeable line items.
  */
 export function detectSoaCreditRow(description: string): SoaCreditKind | null {
   const text = (description || "").trim();
   if (!text) return null;
-  if (STATUTORY_CREDIT_PATTERN.test(text)) return "statutory_discount";
+  if (
+    STATUTORY_CREDIT_PATTERN.test(text) ||
+    VAT_EXEMPTION_CREDIT_PATTERN.test(text)
+  ) {
+    return "statutory_discount";
+  }
   if (PHILHEALTH_CREDIT_PATTERN.test(text)) return "philhealth";
   if (PAYMENT_CREDIT_PATTERN.test(text)) return "payment";
   return null;

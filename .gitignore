@@ -60,3 +60,8 @@ desktop.ini
 .agents/
 .gemini/
 .worktrees/
+
+# local bulk import datasets (PhilHealth ACR PDFs / CSVs)
+/data/
+__pycache__/
+*.pyc

@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
-    "seed:packages": "node scripts/seed-packages.mjs"
+    "seed:packages": "node scripts/seed-packages.mjs",
+    "import:acr": "node scripts/import-acr-bulk.mjs",
+    "cleanup:ai-rates": "node scripts/cleanup-unverified-ai.mjs"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.112",

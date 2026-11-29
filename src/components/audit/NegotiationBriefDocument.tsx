@@ -143,7 +143,11 @@ export function buildPlainTextNegotiationBrief(
     "1. EXECUTIVE FINANCIAL SUMMARY",
     `   • Total Gross Hospital Bill:          ${formatPHP(audit.gross_total)}`,
     `   • Hospital Stated Net Balance:        ${formatPHP(audit.actual_out_of_pocket)}`,
-    `   • PhilHealth Case Rate Benefit:       ${formatPHP(audit.philhealth_coverage_total)}`,
+    `   • PhilHealth Case Rate Benefit:       ${
+      audit.case_rate_shortfall && audit.case_rate_shortfall > 0
+        ? `${formatPHP(audit.philhealth_coverage_total + audit.case_rate_shortfall)} (vs. ${formatPHP(audit.philhealth_coverage_total)} credited on SOA)`
+        : formatPHP(audit.philhealth_coverage_total)
+    }`,
     `   • ${isPwd ? "PWD Statutory Savings (RA 10754):" : "Senior Citizen / PWD Savings:    "}   ${formatPHP(audit.senior_pwd_savings)}`,
     `   • Flagged Unbundled / Review Items:   ${formatPHP(audit.disputed_overcharge_total)}`,
     ...(audit.case_rate_shortfall && audit.case_rate_shortfall > 0
@@ -416,12 +420,26 @@ export function NegotiationBriefDocument({
               PhilHealth Benefit
             </span>
             <span className="mt-1 block text-base sm:text-lg font-black text-[#2563EB] font-mono tabular-nums whitespace-nowrap">
-              {formatPHP(audit.philhealth_coverage_total)}
+              {formatPHP(
+                audit.case_rate_shortfall && audit.case_rate_shortfall > 0
+                  ? audit.philhealth_coverage_total + audit.case_rate_shortfall
+                  : audit.philhealth_coverage_total
+              )}
             </span>
             <span className="text-[11px] text-slate-500">
-              {audit.detected_case_packages.length > 0
-                ? `Case Code ${audit.detected_case_packages.map((p) => p.code).join(", ")}`
-                : "ACR Case Rate"}
+              {audit.case_rate_shortfall && audit.case_rate_shortfall > 0 ? (
+                <>
+                  vs.{" "}
+                  <span className="font-mono tabular-nums">
+                    {formatPHP(audit.philhealth_coverage_total)}
+                  </span>{" "}
+                  credited
+                </>
+              ) : audit.detected_case_packages.length > 0 ? (
+                `Case Code ${audit.detected_case_packages.map((p) => p.code).join(", ")}`
+              ) : (
+                "ACR Case Rate"
+              )}
             </span>
           </div>
 

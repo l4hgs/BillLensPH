@@ -252,11 +252,11 @@ export function AuditCopilotDrawer({
     }
   }, [messages, status, isOpen]);
 
-  // Restore messages from localStorage on mount
+  // Restore messages from sessionStorage on mount (RA 10173: avoid persistent PHI in localStorage)
   useEffect(() => {
     if (typeof window === "undefined" || !auditId) return;
     try {
-      const raw = localStorage.getItem(`billlens_drawer_chat_${auditId}`);
+      const raw = sessionStorage.getItem(`billlens_drawer_chat_${auditId}`);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -268,12 +268,12 @@ export function AuditCopilotDrawer({
     }
   }, [auditId, setMessages]);
 
-  // Persist messages to localStorage
+  // Persist messages to sessionStorage
   useEffect(() => {
     if (typeof window === "undefined" || !auditId) return;
     try {
       if (messages.length > 0) {
-        localStorage.setItem(
+        sessionStorage.setItem(
           `billlens_drawer_chat_${auditId}`,
           JSON.stringify(messages)
         );
@@ -297,48 +297,60 @@ export function AuditCopilotDrawer({
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [isStreaming]);
 
-  // Coordinate mount/unmount with enter/exit transitions so backdrop dimming and slide/origin animations play smoothly
+  // Step 1: Mount immediately when opening; trigger close transition and unmount after it finishes
   useEffect(() => {
     if (isOpen) {
-      let raf2 = 0;
-      const raf1 = requestAnimationFrame(() => {
+      const raf = requestAnimationFrame(() => {
         setShouldRender(true);
-        raf2 = requestAnimationFrame(() => {
-          setIsAnimatingOpen(true);
-        });
       });
-      return () => {
-        cancelAnimationFrame(raf1);
-        cancelAnimationFrame(raf2);
-      };
+      return () => cancelAnimationFrame(raf);
     }
 
-    let timer = 0;
     const raf = requestAnimationFrame(() => {
       setIsAnimatingOpen(false);
-      timer = window.setTimeout(() => {
-        setShouldRender(false);
-      }, 300);
     });
+    const timer = window.setTimeout(() => {
+      setShouldRender(false);
+    }, 360);
     return () => {
       cancelAnimationFrame(raf);
       window.clearTimeout(timer);
     };
   }, [isOpen]);
 
-  // Lock body scroll and focus input when drawer opens
+  // Step 2: Once mounted in the portal DOM, wait for paint before transitioning to open
   useEffect(() => {
-    if (!isOpen) return;
+    if (!shouldRender || !isOpen) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        setIsAnimatingOpen(true);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [shouldRender, isOpen]);
+
+  // Lock body scroll for the full mounted lifecycle so scrollbar never jumps mid-exit
+  useEffect(() => {
+    if (!shouldRender) return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const timer = window.setTimeout(() => {
-      inputRef.current?.focus();
-    }, 100);
     return () => {
       document.body.style.overflow = previousOverflow;
-      window.clearTimeout(timer);
     };
-  }, [isOpen]);
+  }, [shouldRender]);
+
+  // Focus input once drawer is animating in
+  useEffect(() => {
+    if (!isAnimatingOpen) return;
+    const timer = window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [isAnimatingOpen]);
 
   // Close on Escape key
   useEffect(() => {
@@ -419,13 +431,13 @@ export function AuditCopilotDrawer({
         </button>
       </div>
 
-      {/* Slide-over / Bottom Sheet Drawer originating from bottom-right FAB */}
+      {/* Smooth Slide-Over (Desktop Right) / Bottom Sheet (Mobile) Drawer */}
       {shouldRender &&
         typeof document !== "undefined" &&
         createPortal(
           <div
             className={cn(
-              "no-print print:hidden fixed inset-0 z-[110] flex items-end justify-end bg-slate-950/75 transition-opacity duration-300 ease-out motion-reduce:transition-none sm:items-stretch",
+              "no-print print:hidden fixed inset-0 z-[110] flex items-end justify-end bg-slate-950/55 backdrop-blur-[2px] transition-opacity duration-300 ease-out motion-reduce:transition-none sm:items-stretch",
               isAnimatingOpen ? "opacity-100" : "opacity-0 pointer-events-none"
             )}
             onMouseDown={(e) => {
@@ -437,10 +449,10 @@ export function AuditCopilotDrawer({
               aria-modal="true"
               aria-labelledby="chatbot-drawer-title"
               className={cn(
-                "relative flex h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-slate-200 bg-white shadow-2xl sm:h-full sm:max-w-lg sm:rounded-l-2xl sm:rounded-tr-none sm:border-l sm:border-t-0 origin-bottom-right transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                "relative flex h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-slate-200 bg-white shadow-2xl sm:h-full sm:max-w-lg sm:rounded-l-2xl sm:rounded-tr-none sm:border-l sm:border-t-0 will-change-transform transition-transform duration-[340ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
                 isAnimatingOpen
-                  ? "translate-x-0 translate-y-0 scale-100 opacity-100"
-                  : "translate-y-12 translate-x-4 scale-[0.86] opacity-0 sm:translate-y-8 sm:translate-x-10 sm:scale-[0.88]"
+                  ? "translate-x-0 translate-y-0"
+                  : "translate-y-full sm:translate-y-0 sm:translate-x-full"
               )}
             >
               {/* Minimal Top Bar */}
@@ -741,7 +753,7 @@ export function AuditCopilotDrawer({
                           clearError();
                           if (typeof window !== "undefined" && auditId) {
                             try {
-                              localStorage.removeItem(
+                              sessionStorage.removeItem(
                                 `billlens_drawer_chat_${auditId}`
                               );
                             } catch {

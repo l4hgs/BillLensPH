@@ -6,6 +6,8 @@ import {
   Search,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
   CheckCircle2,
   AlertCircle,
   Plus,
@@ -13,14 +15,16 @@ import {
   X,
   Sparkles,
   Loader2,
+  History,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/providers/ToastProvider";
 import { formatPHP, cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
-import { loadPackageCatalog } from "@/lib/packageCatalog";
 import { CircularCompilerModal } from "@/components/rates/CircularCompilerModal";
 import type { CatalogPackage } from "@/types/audit";
+
+const PAGE_SIZE = 50;
 
 export interface PhilHealthPackage {
   code: string;
@@ -31,7 +35,10 @@ export interface PhilHealthPackage {
   inclusiveItems: string[];
   aliases: string[];
   circularId: string;
+  circularNumber?: string;
   effectiveFrom: string;
+  effectiveTo?: string | null;
+  supersededBy?: string | null;
   isAiDiscovered?: boolean;
   isVerified: boolean;
   description: string;
@@ -99,6 +106,7 @@ function mapCatalogToView(pkg: CatalogPackage): PhilHealthPackage {
   const isAiGrounded = Boolean(pkg.source_url?.startsWith("ai_grounded"));
   const isVerified =
     typeof pkg.is_verified === "boolean" ? pkg.is_verified : !isAiGrounded;
+  const circularLabel = pkg.circular_number || pkg.circular_id || "2024-0037";
   return {
     code: pkg.code,
     keyword: pkg.keyword,
@@ -108,14 +116,57 @@ function mapCatalogToView(pkg: CatalogPackage): PhilHealthPackage {
     inclusiveItems: pkg.inclusive_items || [],
     aliases: (pkg.aliases || []).map((a) => a.alias),
     circularId: pkg.circular_id || "2024-0037",
+    circularNumber: pkg.circular_number ?? undefined,
     effectiveFrom: pkg.effective_from || "2024-10-01",
+    effectiveTo: pkg.effective_to ?? null,
+    supersededBy: pkg.superseded_by ?? null,
     isAiDiscovered: !isVerified || isAiGrounded,
     isVerified,
-    category: inferCategory(pkg.keyword, pkg.code),
+    category: pkg.category || inferCategory(pkg.keyword, pkg.code),
     description: isVerified
-      ? `Official PhilHealth Circular ${pkg.circular_id || "2024-0037"} package covering hospital facility charges (${formatPHP(hciFee)}) and accredited physician professional fees (${formatPHP(profFee)}).`
-      : `AI-estimated PhilHealth Case Rate (${pkg.circular_id || "2024-0037"}) covering hospital facility charges (${formatPHP(hciFee)}) and physician professional fees (${formatPHP(profFee)}). Verify against official PhilHealth circulars.`,
+      ? `Official PhilHealth Circular ${circularLabel} package covering hospital facility charges (${formatPHP(hciFee)}) and accredited physician professional fees (${formatPHP(profFee)}).`
+      : `AI-estimated PhilHealth Case Rate (${circularLabel}) covering hospital facility charges (${formatPHP(hciFee)}) and physician professional fees (${formatPHP(profFee)}). Verify against official PhilHealth circulars.`,
   };
+}
+
+function isSupersededPackage(
+  pkg: Pick<PhilHealthPackage, "effectiveTo">,
+  todayIso: string
+): boolean {
+  return Boolean(pkg.effectiveTo && pkg.effectiveTo < todayIso);
+}
+
+/**
+ * Selects the single currently active package per `case_code`
+ * (`!effectiveTo || effectiveTo >= todayIso`), preferring verified circular
+ * entries and the most recent `effectiveFrom` date.
+ */
+function selectActiveDirectoryPackages(
+  allPackages: PhilHealthPackage[],
+  todayIso: string
+): PhilHealthPackage[] {
+  const byCode = new Map<string, PhilHealthPackage[]>();
+
+  for (const pkg of allPackages) {
+    if (isSupersededPackage(pkg, todayIso)) continue;
+    const key = pkg.code.trim().toUpperCase();
+    const list = byCode.get(key) ?? [];
+    list.push(pkg);
+    byCode.set(key, list);
+  }
+
+  const active: PhilHealthPackage[] = [];
+  for (const versions of byCode.values()) {
+    const sorted = [...versions].sort((a, b) => {
+      if (a.isVerified !== b.isVerified) {
+        return a.isVerified ? -1 : 1;
+      }
+      return (b.effectiveFrom || "").localeCompare(a.effectiveFrom || "");
+    });
+    active.push(sorted[0]);
+  }
+
+  return active.sort((a, b) => a.keyword.localeCompare(b.keyword));
 }
 
 function RatesCatalogSkeleton() {
@@ -159,11 +210,19 @@ export default function RatesPage() {
   const [loading, setLoading] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
+  const [showHistorical, setShowHistorical] = useState(false);
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [historicalCount, setHistoricalCount] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const attemptedQueriesRef = useRef<Set<string>>(new Set());
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   // Admin modal state
   const [showAdminModal, setShowAdminModal] = useState(false);
@@ -199,19 +258,16 @@ export default function RatesPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [showAdminModal]);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(searchQuery.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
   const refreshCatalog = useCallback(async () => {
-    const result = await loadPackageCatalog(supabase);
-    if (result.error) {
-      setCatalogError(result.error);
-      setPackages([]);
-    } else {
-      const sorted = [...result.packages]
-        .map(mapCatalogToView)
-        .sort((a, b) => a.keyword.localeCompare(b.keyword));
-      setPackages(sorted);
-      setCatalogError(null);
-    }
-  }, [supabase]);
+    setRefreshTick((t) => t + 1);
+  }, []);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
@@ -226,74 +282,47 @@ export default function RatesPage() {
     return () => cancelAnimationFrame(raf);
   }, []);
 
+  // Check admin status once on mount
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const checkAdmin = async () => {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        let user = session?.user ?? null;
+        if (!user) {
           const {
-            data: { session },
-          } = await supabase.auth.getSession();
-          let user = session?.user ?? null;
-          if (!user) {
-            const {
-              data: { user: fetchedUser },
-            } = await supabase.auth.getUser();
-            user = fetchedUser;
-          }
-          if (cancelled) return;
-          if (user) {
-            const { data: profile } = await supabase
-              .from("profiles")
-              .select("role")
-              .eq("id", user.id)
-              .maybeSingle();
-            if (!cancelled) {
-              const admin = profile?.role === "admin";
-              setIsAdmin(admin);
-              try {
-                localStorage.setItem("billlens_is_admin", admin ? "1" : "0");
-              } catch {
-                // Ignore storage access errors
-              }
-            }
-          } else {
-            setIsAdmin(false);
+            data: { user: fetchedUser },
+          } = await supabase.auth.getUser();
+          user = fetchedUser;
+        }
+        if (cancelled) return;
+        if (user) {
+          const { data: profile } = await supabase
+            .from("profiles")
+            .select("role")
+            .eq("id", user.id)
+            .maybeSingle();
+          if (!cancelled) {
+            const admin = profile?.role === "admin";
+            setIsAdmin(admin);
             try {
-              localStorage.setItem("billlens_is_admin", "0");
+              localStorage.setItem("billlens_is_admin", admin ? "1" : "0");
             } catch {
               // Ignore storage access errors
             }
           }
-        };
-
-        const [, result] = await Promise.all([
-          checkAdmin(),
-          loadPackageCatalog(supabase),
-        ]);
-        if (cancelled) return;
-        if (result.error) {
-          setCatalogError(result.error);
-          setPackages([]);
         } else {
-          const sorted = [...result.packages]
-            .map(mapCatalogToView)
-            .sort((a, b) => a.keyword.localeCompare(b.keyword));
-          setPackages(sorted);
-          setCatalogError(null);
+          setIsAdmin(false);
+          try {
+            localStorage.setItem("billlens_is_admin", "0");
+          } catch {
+            // Ignore storage access errors
+          }
         }
-      } catch (err: unknown) {
-        if (!cancelled) {
-          setCatalogError(
-            err instanceof Error
-              ? err.message
-              : "Could not load package catalog."
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+      } catch {
+        // Non-blocking admin check
       }
     })();
 
@@ -301,6 +330,73 @@ export default function RatesPage() {
       cancelled = true;
     };
   }, [supabase]);
+
+  // Server-side paginated fetch from GET /api/rates
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
+    (async () => {
+      setLoading(true);
+      try {
+        const qs = new URLSearchParams();
+        if (debouncedQuery) qs.set("q", debouncedQuery);
+        if (selectedCategory !== "All") qs.set("category", selectedCategory);
+        qs.set("page", String(page));
+        qs.set("limit", String(PAGE_SIZE));
+        qs.set("includeHistorical", String(showHistorical));
+
+        const response = await fetch(`/api/rates?${qs.toString()}`, {
+          signal: controller.signal,
+        });
+        const data = await response.json();
+
+        if (!active) return;
+
+        if (!response.ok || data.error) {
+          setCatalogError(data.error || "Could not load package catalog.");
+          setPackages([]);
+          setTotalCount(0);
+          setTotalPages(0);
+        } else {
+          const mapped = Array.isArray(data.packages)
+            ? (data.packages as CatalogPackage[]).map(mapCatalogToView)
+            : [];
+          setPackages(mapped);
+          setTotalCount(
+            typeof data.totalCount === "number" ? data.totalCount : mapped.length
+          );
+          setHistoricalCount(
+            typeof data.historicalCount === "number" ? data.historicalCount : 0
+          );
+          setTotalPages(
+            typeof data.totalPages === "number"
+              ? data.totalPages
+              : mapped.length > 0
+                ? 1
+                : 0
+          );
+          setCatalogError(null);
+        }
+      } catch (err: unknown) {
+        if (!active || (err instanceof DOMException && err.name === "AbortError")) {
+          return;
+        }
+        setCatalogError(
+          err instanceof Error ? err.message : "Could not load package catalog."
+        );
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [debouncedQuery, selectedCategory, page, showHistorical, refreshTick]);
 
   const categories = [
     "All",
@@ -312,21 +408,11 @@ export default function RatesPage() {
   ];
 
   const filtered = useMemo(() => {
-    const q = searchQuery.toLowerCase();
-    return packages.filter((pkg) => {
-      const matchesSearch =
-        pkg.keyword.toLowerCase().includes(q) ||
-        pkg.code.toLowerCase().includes(q) ||
-        pkg.circularId.toLowerCase().includes(q) ||
-        pkg.inclusiveItems.some((item) => item.toLowerCase().includes(q)) ||
-        pkg.aliases.some((alias) => alias.toLowerCase().includes(q));
-
-      const matchesCat =
-        selectedCategory === "All" || pkg.category === selectedCategory;
-
-      return matchesSearch && matchesCat;
-    });
-  }, [packages, searchQuery, selectedCategory]);
+    if (!showHistorical) {
+      return selectActiveDirectoryPackages(packages, todayIso);
+    }
+    return packages;
+  }, [packages, showHistorical, todayIso]);
 
   const toggleExpand = (key: string) => {
     setExpandedKey((prev) => (prev === key ? null : key));
@@ -358,12 +444,18 @@ export default function RatesPage() {
       setPackages((prev) => {
         const seen = new Set(prev.map((p) => `${p.code}::${p.effectiveFrom}`));
         const next = [...prev];
+        let added = 0;
         for (const pkg of discoveredMapped) {
           const key = `${pkg.code}::${pkg.effectiveFrom}`;
           if (!seen.has(key)) {
             next.push(pkg);
             seen.add(key);
+            added += 1;
           }
+        }
+        if (added > 0) {
+          setTotalCount((c) => c + added);
+          setTotalPages((tp) => Math.max(1, tp));
         }
         return next.sort((a, b) => a.keyword.localeCompare(b.keyword));
       });
@@ -520,7 +612,7 @@ export default function RatesPage() {
   };
 
   return (
-    <div className="w-full max-w-none space-y-5 sm:space-y-6">
+    <div className="w-full max-w-none space-y-4 sm:space-y-6 pb-24 sm:pb-8">
       {/* Full-Width Editorial Header */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 sm:gap-4 border-b border-slate-200/80 pb-4 sm:pb-6">
         <div>
@@ -535,16 +627,17 @@ export default function RatesPage() {
         </div>
 
         {isAdmin && (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={() => setShowCompilerModal(true)}
-              className="min-h-[44px] rounded-full text-xs font-bold gap-1.5"
+              className="min-h-[42px] sm:min-h-[44px] w-full sm:w-auto rounded-full text-xs font-bold gap-1.5 px-3 sm:px-4"
             >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Import Circular (PDF / Text)</span>
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">Import Circular</span>
+              <span className="hidden sm:inline">Import Circular (PDF / Text)</span>
             </Button>
             <Button
               type="button"
@@ -554,9 +647,9 @@ export default function RatesPage() {
                 setAdminFeedback(null);
                 setShowAdminModal(true);
               }}
-              className="min-h-[44px] rounded-full text-xs font-bold gap-1.5"
+              className="min-h-[42px] sm:min-h-[44px] w-full sm:w-auto rounded-full text-xs font-bold gap-1.5 px-3 sm:px-4"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5 shrink-0" />
               <span>Manage Circulars</span>
             </Button>
           </div>
@@ -573,6 +666,7 @@ export default function RatesPage() {
             onChange={(e) => {
               setDiscoveryError(null);
               setSearchQuery(e.target.value);
+              setPage(1);
             }}
             placeholder="Search medical condition, surgery, RVS, or ICD-10 code (e.g. Thyroidectomy, Stroke, 44970)..."
             aria-label="Search PhilHealth case rates by condition, RVS, or ICD-10 code"
@@ -630,41 +724,94 @@ export default function RatesPage() {
         </div>
       )}
 
-      {/* Category Filter Tabs */}
-      <div className="flex items-center justify-between border-b border-slate-200/80 text-xs font-bold gap-3">
-        <div
-          role="tablist"
-          aria-label="Case rate category filter"
-          className="flex items-center gap-4 sm:gap-6 min-w-0 flex-1 overflow-x-auto scrollbar-none"
-        >
-          {categories.map((cat) => {
-            const isActive = selectedCategory === cat;
-            return (
-              <button
-                key={cat}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => setSelectedCategory(cat)}
-                className={cn(
-                  "min-h-[44px] py-2.5 transition-all whitespace-nowrap relative font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-t-md",
-                  isActive
-                    ? "text-[#2563EB]"
-                    : "text-slate-500 hover:text-slate-900"
-                )}
-              >
-                {cat}
-                {isActive && (
-                  <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#2563EB] rounded-full" />
-                )}
-              </button>
-            );
-          })}
+      {/* Category Filter Tabs & Historical Toggle */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between border-b border-slate-200/80 text-xs font-bold gap-3">
+          <div
+            role="tablist"
+            aria-label="Case rate category filter"
+            className="flex items-center gap-4 sm:gap-6 min-w-0 flex-1 overflow-x-auto scrollbar-none pr-2"
+          >
+            {categories.map((cat) => {
+              const isActive = selectedCategory === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => {
+                    setSelectedCategory(cat);
+                    setPage(1);
+                  }}
+                  className={cn(
+                    "min-h-[44px] py-2.5 transition-all whitespace-nowrap relative font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-t-md",
+                    isActive
+                      ? "text-[#2563EB]"
+                      : "text-slate-500 hover:text-slate-900"
+                  )}
+                >
+                  {cat}
+                  {isActive && (
+                    <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#2563EB] rounded-full" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <span className="hidden sm:inline text-[11px] font-semibold text-slate-500 whitespace-nowrap font-mono tabular-nums shrink-0">
+            {totalCount.toLocaleString()}{" "}
+            {showHistorical ? "total" : "active"} package
+            {totalCount === 1 ? "" : "s"}
+          </span>
         </div>
 
-        <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap font-mono tabular-nums shrink-0">
-          {filtered.length} package{filtered.length === 1 ? "" : "s"}
-        </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showHistorical}
+            title="Include expired pre-2025 PhilHealth circular rates (used when auditing 2024 or earlier hospital bills)"
+            onClick={() => {
+              setShowHistorical((prev) => !prev);
+              setPage(1);
+            }}
+            className={cn(
+              "inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]",
+              showHistorical
+                ? "bg-slate-900 text-white border-slate-900"
+                : "bg-white text-slate-600 border-slate-200/90 hover:border-slate-300 hover:text-slate-900"
+            )}
+          >
+            <History className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Include Expired Pre-2025 Rates</span>
+            {historicalCount > 0 && (
+              <span
+                className={cn(
+                  "font-mono tabular-nums text-[10px] px-1.5 py-0.5 rounded-full",
+                  showHistorical
+                    ? "bg-white/15 text-slate-100"
+                    : "bg-slate-100 text-slate-500"
+                )}
+              >
+                {historicalCount}
+              </span>
+            )}
+          </button>
+
+          <span className="sm:hidden text-[11px] font-semibold text-slate-500 whitespace-nowrap font-mono tabular-nums">
+            {totalCount.toLocaleString()} {showHistorical ? "total" : "active"}
+          </span>
+
+          {showHistorical && (
+            <span className="w-full sm:w-auto text-[11px] text-slate-500 leading-snug">
+              Showing active 2025 rates + {historicalCount} expired pre-2025
+              circular rate{historicalCount === 1 ? "" : "s"} (used when
+              auditing 2024 or earlier bills).
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Full-Width Hairline-Divided Case Rate Rows */}
@@ -733,11 +880,16 @@ export default function RatesPage() {
               const cardKey = `${pkg.code}-${pkg.effectiveFrom}`;
               const isExpanded = expandedKey === cardKey;
               const isRVS = /^\d+$/.test(pkg.code);
+              const isSuperseded = isSupersededPackage(pkg, todayIso);
+              const circularLabel = pkg.circularNumber || pkg.circularId;
               return (
                 <li
                   key={cardKey}
                   style={{ animationDelay: `${Math.min(idx, 12) * 55}ms` }}
-                  className="animate-rate-item motion-reduce:animate-none py-4 sm:py-5"
+                  className={cn(
+                    "animate-rate-item motion-reduce:animate-none py-4 sm:py-5",
+                    isSuperseded && "opacity-75"
+                  )}
                 >
                   <div className="space-y-2">
                     <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-4">
@@ -750,8 +902,16 @@ export default function RatesPage() {
                             {pkg.category}
                           </span>
                           <span className="text-[11px] font-mono text-slate-500">
-                            Circ. {pkg.circularId} ({pkg.effectiveFrom})
+                            Circ. {circularLabel} ({pkg.effectiveFrom}
+                            {pkg.effectiveTo ? ` – ${pkg.effectiveTo}` : ""})
                           </span>
+                          {isSuperseded && (
+                            <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 border border-slate-200">
+                              {pkg.supersededBy
+                                ? `Superseded by ${pkg.supersededBy}`
+                                : `Historical (ended ${pkg.effectiveTo})`}
+                            </span>
+                          )}
                           {(!pkg.isVerified || pkg.isAiDiscovered) && (
                             <span className="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 border border-amber-200">
                               AI-Estimated (Unverified)
@@ -780,15 +940,18 @@ export default function RatesPage() {
                     )}
 
                     {/* Fee Split + Toggle Row */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-600">
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 pt-1 text-xs text-slate-600">
+                      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-x-3 gap-y-0.5">
                         <span>
                           Facility (HCI) Cap:{" "}
                           <strong className="text-slate-900 font-mono tabular-nums">
                             {formatPHP(pkg.hciFee)}
                           </strong>
                         </span>
-                        <span className="text-slate-300" aria-hidden="true">
+                        <span
+                          className="hidden sm:inline text-slate-300"
+                          aria-hidden="true"
+                        >
                           ·
                         </span>
                         <span>
@@ -803,7 +966,7 @@ export default function RatesPage() {
                         type="button"
                         aria-expanded={isExpanded}
                         onClick={() => toggleExpand(cardKey)}
-                        className="min-h-[44px] min-w-[44px] px-2 -mr-2 inline-flex items-center gap-1 text-xs font-semibold text-[#2563EB] hover:underline cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                        className="self-start sm:self-auto min-h-[40px] sm:min-h-[44px] min-w-[44px] px-0 sm:px-2 sm:-mr-2 inline-flex items-center gap-1 text-xs font-semibold text-[#2563EB] hover:underline cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                       >
                         <span>
                           {isExpanded ? "Hide Inclusions" : `View Inclusions (${pkg.inclusiveItems.length})`}
@@ -855,6 +1018,65 @@ export default function RatesPage() {
               );
             })}
           </ul>
+        )}
+
+        {/* Server-Side Pagination Bar */}
+        {!loading && !catalogError && totalPages > 1 && (
+          <nav
+            aria-label="Case rates directory pagination"
+            className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 sm:pt-5"
+          >
+            <p className="text-xs text-slate-500 font-mono tabular-nums">
+              Showing{" "}
+              <strong className="text-slate-900">
+                {((page - 1) * PAGE_SIZE + 1).toLocaleString()}–
+                {Math.min(page * PAGE_SIZE, totalCount).toLocaleString()}
+              </strong>{" "}
+              of{" "}
+              <strong className="text-slate-900">
+                {totalCount.toLocaleString()}
+              </strong>{" "}
+              packages
+            </p>
+
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={page <= 1}
+                onClick={() => {
+                  setPage((p) => Math.max(1, p - 1));
+                  setExpandedKey(null);
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="min-h-[44px] rounded-full px-4 text-xs font-bold gap-1"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Previous</span>
+              </Button>
+
+              <span className="px-2.5 text-xs font-semibold text-slate-700 font-mono tabular-nums whitespace-nowrap">
+                Page {page} of {totalPages}
+              </span>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={page >= totalPages}
+                onClick={() => {
+                  setPage((p) => Math.min(totalPages, p + 1));
+                  setExpandedKey(null);
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="min-h-[44px] rounded-full px-4 text-xs font-bold gap-1"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          </nav>
         )}
       </div>
 

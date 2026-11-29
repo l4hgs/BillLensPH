@@ -43,7 +43,7 @@ import {
   normalizeStatutoryDiscountType,
   runAuditEngine,
 } from "@/lib/auditEngine";
-import { loadPackageCatalog } from "@/lib/packageCatalog";
+import { loadCandidatePackagesForBill } from "@/lib/packageCatalog";
 import {
   applyOverridesToBill,
   countOverrides,
@@ -134,7 +134,11 @@ export default function AuditStudioPage({
     (async () => {
       const sampleBill = getSampleBillById(id);
       if (sampleBill) {
-        const catalog = await loadPackageCatalog(supabase);
+        const catalog = await loadCandidatePackagesForBill(supabase, {
+          codes: sampleBill.case_rate_codes_detected,
+          diagnosisText:
+            sampleBill.primary_diagnosis || sampleBill.diagnosis_or_procedure,
+        });
         if (cancelled) return;
         let sampleOverrides: AuditOverrides = {};
         let sampleDiscountType: StatutoryDiscountType =
@@ -222,7 +226,11 @@ export default function AuditStudioPage({
           loadedOcr?.eligibility_snapshot
       );
 
-      const catalog = await loadPackageCatalog(supabase);
+      const catalog = await loadCandidatePackagesForBill(supabase, {
+        codes: loadedOcr?.case_rate_codes_detected,
+        diagnosisText:
+          loadedOcr?.primary_diagnosis || loadedOcr?.diagnosis_or_procedure,
+      });
 
       // Extract storage paths for bill images / PDFs
       const files = Array.isArray(raw.files)
@@ -923,14 +931,14 @@ export default function AuditStudioPage({
           </div>
         )}
 
-        {/* Right Column: Sticky Financial Summary + Independently Scrollable Line Items */}
+        {/* Right Column: Natural Page Flow (Bill Viewer Stays Sticky on Left) */}
         <div
           className={cn(
-            "flex-1 min-w-0 flex flex-col space-y-3 sm:space-y-4 sticky top-[68px] sm:top-[76px] lg:top-24 h-[calc(100dvh-4.75rem)] sm:h-[calc(100dvh-5.25rem)] lg:h-[calc(100vh-9.5rem)] transition-[width] duration-300 ease-out motion-reduce:transition-none"
+            "flex-1 min-w-0 flex flex-col space-y-4 pb-24 lg:pb-8 transition-[width] duration-300 ease-out motion-reduce:transition-none"
           )}
         >
           {/* Unified Financial Summary & Traffic-Light Triage Dashboard */}
-          <div className="shrink-0">
+          <div>
             <TrafficLightSummary
               items={result.line_items}
               activeTier={activeTier}
@@ -942,41 +950,57 @@ export default function AuditStudioPage({
             />
           </div>
 
-      {/* Bill-level findings (Clean Editorial Left-Accent Callout, No Box) */}
+      {/* Bill-level findings (High/Medium alerts prominent; Low-severity notes compact) */}
       {billLevelFlags.length > 0 && (
-        <div className="shrink-0 space-y-3 border-b border-slate-200/80 pb-4">
-          {billLevelFlags.map((flag, index) => (
-            <div
-              key={`${flag.type}-${index}`}
-              className="border-l-2 border-amber-500 pl-3.5 py-0.5 text-xs leading-relaxed"
-            >
-              <p className="font-bold text-slate-900">{flag.title}</p>
-              <p className="mt-0.5 text-slate-600">{flag.description}</p>
-              {flag.potential_savings > 0 && (
-                <p className="mt-1 text-slate-500">
-                  Potential savings:{" "}
-                  <span className="font-bold text-amber-700 font-mono tabular-nums">
-                    {formatPHP(flag.potential_savings)}
-                  </span>
+        <div className="space-y-2.5 border-b border-slate-200/80 pb-3.5">
+          {billLevelFlags.map((flag, index) => {
+            const isLowInfoNote =
+              flag.severity === "low" && !(flag.potential_savings > 0);
+            if (isLowInfoNote) {
+              return (
+                <p
+                  key={`${flag.type}-${index}`}
+                  className="border-l-2 border-slate-300 pl-3 py-0.5 text-[11px] leading-snug text-slate-500"
+                >
+                  <strong className="font-semibold text-slate-700">
+                    {flag.title}:
+                  </strong>{" "}
+                  {flag.description}
                 </p>
-              )}
-            </div>
-          ))}
+              );
+            }
+            return (
+              <div
+                key={`${flag.type}-${index}`}
+                className="border-l-2 border-amber-500 pl-3.5 py-0.5 text-xs leading-relaxed"
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="font-bold text-slate-900">{flag.title}</p>
+                  {flag.potential_savings > 0 && (
+                    <span className="text-[11px] font-bold text-amber-700 font-mono tabular-nums whitespace-nowrap">
+                      +{formatPHP(flag.potential_savings)} savings
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-slate-600">{flag.description}</p>
+              </div>
+            );
+          })}
         </div>
       )}
 
       {!hasMatchedPackage && (
-        <p className="shrink-0 border-y border-slate-200/80 py-2.5 px-1 text-xs text-slate-500">
+        <p className="border-y border-slate-200/80 py-2 px-1 text-xs text-slate-500">
           Unbundling checks skipped (no PhilHealth case package matched); statutory discounts and overrides still apply.
         </p>
       )}
 
-      {/* Line items (Independently Scrollable Across Mobile, Tablet, and Desktop; Hidden Scrollbar) */}
+      {/* Line items */}
       <section
-        className="flex-1 flex flex-col space-y-2 sm:space-y-2.5 min-h-0"
+        className="flex flex-col space-y-2"
         aria-labelledby="line-items-heading"
       >
-        <div className="shrink-0 flex items-center justify-between gap-3 px-1 min-h-[36px]">
+        <div className="flex items-center justify-between gap-3 px-1 min-h-[32px]">
           <h2
             id="line-items-heading"
             className="text-sm sm:text-base font-bold text-slate-900"
@@ -991,14 +1015,14 @@ export default function AuditStudioPage({
             <button
               type="button"
               onClick={() => setActiveTier(null)}
-              className="cursor-pointer min-h-[36px] px-2 t-xs font-semibold text-[#2563EB] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-md"
+              className="cursor-pointer min-h-[36px] px-2 text-xs font-semibold text-[#2563EB] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-md"
             >
               Show all
             </button>
           )}
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto scrollbar-none pb-28 lg:pb-0">
+        <div>
           {visibleItems.length === 0 ? (
             <div
               key={`empty-${activeTier ?? "all"}`}

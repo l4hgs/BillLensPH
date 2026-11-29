@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { isOwnedStoragePath } from "@/lib/uploadSecurity";
 
 interface RawFileEntry {
   path?: unknown;
@@ -82,7 +83,9 @@ export async function DELETE(
       );
     }
 
-    const storagePaths = extractAuditStoragePaths(auditRow.raw_extracted_data);
+    const storagePaths = extractAuditStoragePaths(
+      auditRow.raw_extracted_data
+    ).filter((p) => isOwnedStoragePath(p, user.id));
     let removedFiles = 0;
 
     if (storagePaths.length > 0) {

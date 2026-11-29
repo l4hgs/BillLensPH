@@ -22,7 +22,21 @@ export function Header() {
     const syncAdminHint = async (authUser: User | null) => {
       if (!authUser) {
         try {
-          localStorage.setItem("billlens_is_admin", "0");
+          localStorage.removeItem("billlens_is_admin");
+          for (const store of [sessionStorage, localStorage]) {
+            const keysToRemove: string[] = [];
+            for (let i = 0; i < store.length; i += 1) {
+              const key = store.key(i);
+              if (
+                key &&
+                (key.startsWith("billlens_chat_") ||
+                  key.startsWith("billlens_drawer_chat_"))
+              ) {
+                keysToRemove.push(key);
+              }
+            }
+            keysToRemove.forEach((k) => store.removeItem(k));
+          }
         } catch {
           // Ignore storage access errors
         }
@@ -72,9 +86,8 @@ export function Header() {
     useChatbotBackground();
 
   const navLinks = [
-    { label: "Home", href: "/" },
     { label: "Scan Hub", href: "/scanner" },
-    { label: "Archive", href: "/audits" },
+    { label: "Audits", href: "/audits" },
     { label: "PhilHealth Rates", href: "/rates" },
     { label: "AI Chatbot", href: "/chatbot" },
   ];
@@ -98,45 +111,48 @@ export function Header() {
           </Link>
         </div>
 
-        {/* Desktop Navigation Links - Circular / Pill Container */}
-        <nav className="desktop-only-nav items-center gap-1 bg-white/30 backdrop-blur-md p-1 rounded-full border border-slate-200/60 shadow-[inset_0_1px_2px_rgba(15,23,42,0.02)]">
-          {navLinks.map((link) => {
-            const isActive =
-              link.href === "/"
-                ? pathname === "/"
-                : pathname.startsWith(link.href);
-            const isScanningTab = link.href === "/scanner" && isScanning;
-            const isChatActive =
-              link.href === "/chatbot" && (isChatStreaming || hasUnreadMessage);
+        {/* Desktop Navigation Links - Shown only for signed-in users */}
+        {user && (
+          <nav className="desktop-only-nav items-center gap-1 bg-white/30 backdrop-blur-md p-1 rounded-full border border-slate-200/60 shadow-[inset_0_1px_2px_rgba(15,23,42,0.02)]">
+            {navLinks.map((link) => {
+              const isActive =
+                link.href === "/"
+                  ? pathname === "/"
+                  : pathname.startsWith(link.href);
+              const isScanningTab = link.href === "/scanner" && isScanning;
+              const isChatActive =
+                link.href === "/chatbot" &&
+                (isChatStreaming || hasUnreadMessage);
 
-            return (
-              <Link
-                key={link.href}
-                href={link.href}
-                className={cn(
-                  "relative inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-full transition-all duration-200 whitespace-nowrap",
-                  isActive
-                    ? "bg-[#0F172A] text-white shadow-xs ring-1 ring-slate-900/10"
-                    : "text-slate-600 hover:text-slate-900 hover:bg-white/60"
-                )}
-              >
-                <span>{link.label}</span>
-                {isScanningTab && (
-                  <span className="relative flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-400" />
-                  </span>
-                )}
-                {isChatActive && (
-                  <span className="relative flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
-                  </span>
-                )}
-              </Link>
-            );
-          })}
-        </nav>
+              return (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  className={cn(
+                    "relative inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-full transition-all duration-200 whitespace-nowrap",
+                    isActive
+                      ? "bg-[#0F172A] text-white shadow-xs ring-1 ring-slate-900/10"
+                      : "text-slate-600 hover:text-slate-900 hover:bg-white/60"
+                  )}
+                >
+                  <span>{link.label}</span>
+                  {isScanningTab && (
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-400" />
+                    </span>
+                  )}
+                  {isChatActive && (
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
+                    </span>
+                  )}
+                </Link>
+              );
+            })}
+          </nav>
+        )}
 
         {/* Right action icons & profile */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">

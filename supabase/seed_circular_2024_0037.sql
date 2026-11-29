@@ -390,6 +390,66 @@ VALUES
       'Capillary blood glucose (CBG), test strips, blood ketone, ABG, and electrolytes',
       'Regular insulin, potassium chloride, and infusion pump use'
     ]
+  ),
+  -- Cardiovascular & Renal Packages (2025-01-01)
+  (
+    '93458',
+    'Coronary Angiography (Cardiac Catheterization)',
+    '2024-0037',
+    'PC-2024-0037',
+    '2025-01-01',
+    NULL,
+    NULL,
+    'https://www.philhealth.gov.ph/circulars/2024/',
+    true,
+    42750.00,
+    28500.00,
+    71250.00,
+    ARRAY[
+      'Cardiac catheterization lab fee',
+      'Routine contrast media and diagnostic supplies',
+      'ECG monitoring',
+      'Attending cardiologist professional fee'
+    ]
+  ),
+  (
+    '92920',
+    'Percutaneous Coronary Intervention (PCI / Angioplasty)',
+    '2024-0037',
+    'PC-2024-0037',
+    '2025-01-01',
+    NULL,
+    NULL,
+    'https://www.philhealth.gov.ph/circulars/2024/',
+    true,
+    81000.00,
+    54000.00,
+    135000.00,
+    ARRAY[
+      'Cath lab procedure room',
+      'Routine guidewires, balloons, and standard catheter supplies',
+      'Post-PCI recovery monitoring',
+      'Interventional cardiologist professional fee'
+    ]
+  ),
+  (
+    '90935',
+    'Hemodialysis Session (156-Session Package)',
+    '2024-0023',
+    'PC-2024-0023',
+    '2025-01-01',
+    NULL,
+    NULL,
+    'https://www.philhealth.gov.ph/circulars/2024/',
+    true,
+    6350.00,
+    0.00,
+    6350.00,
+    ARRAY[
+      'Dialysis machine usage and dialyzer',
+      'Standard bloodlines, fistula needles, and normal saline',
+      'Routine dialysis nursing care'
+    ]
   )
 ON CONFLICT (case_code, effective_from) DO UPDATE SET
   procedure_keyword = EXCLUDED.procedure_keyword,

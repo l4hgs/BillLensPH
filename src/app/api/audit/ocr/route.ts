@@ -9,8 +9,13 @@ import {
   normalizeStatutoryDiscountType,
   runAuditEngine,
 } from "@/lib/auditEngine";
-import { loadPackageCatalog } from "@/lib/packageCatalog";
+import { loadCandidatePackagesForBill } from "@/lib/packageCatalog";
 import { ensureBillPackagesInCatalog } from "@/lib/caseRateDiscovery";
+import { checkRateLimit, rateLimitResponse } from "@/lib/rateLimit";
+import {
+  isOwnedStoragePath,
+  validateUploadedPayload,
+} from "@/lib/uploadSecurity";
 import type { Json } from "@/lib/supabase/database.types";
 import type {
   EligibilitySnapshot,
@@ -60,6 +65,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const rateCheck = checkRateLimit(`ocr:${user.id}`, {
+      limit: 10,
+      windowMs: 10 * 60 * 1000,
+    });
+    if (!rateCheck.allowed) {
+      return rateLimitResponse(rateCheck.retryAfterSeconds);
+    }
+
     let body: Record<string, unknown>;
     try {
       const parsed = await req.json();
@@ -98,16 +111,17 @@ export async function POST(req: NextRequest) {
     const targetAuditId = auditId || `audit-${Date.now()}`;
     let existingRaw: Record<string, Json | undefined> = {};
 
-    // 1. Load the PhilHealth package catalog from Supabase first.
-    //    If the catalog is empty or unreachable, fail fast with a clear error
-    //    instead of silently falling back to hardcoded rates.
-    const catalog = await loadPackageCatalog(supabase);
-    if (catalog.error || catalog.packages.length === 0) {
+    // 1. Verify the PhilHealth package catalog is populated (fast head-only check)
+    //    before invoking Vision OCR, avoiding a full-table scan across 9,000+ rows.
+    const { count: catalogCount, error: catalogCheckErr } = await supabase
+      .from("philhealth_packages")
+      .select("id", { count: "exact", head: true });
+    if (catalogCheckErr || !catalogCount || catalogCount === 0) {
       return NextResponse.json(
         {
-          error:
-            catalog.error ||
-            "The PhilHealth package catalog is empty. Please seed philhealth_packages before running OCR.",
+          error: catalogCheckErr
+            ? `Could not reach PhilHealth catalog: ${catalogCheckErr.message}`
+            : "The PhilHealth package catalog is empty. Please seed philhealth_packages before running OCR.",
         },
         { status: 503 }
       );
@@ -128,6 +142,10 @@ export async function POST(req: NextRequest) {
       }
       for (const p of pages as InlinePagePayload[]) {
         if (p && typeof p.imageBase64 === "string" && p.imageBase64.trim()) {
+          const check = validateUploadedPayload(p.imageBase64, p.mimeType);
+          if (!check.valid) {
+            return NextResponse.json({ error: check.error }, { status: 400 });
+          }
           totalDecodedBytes += estimateBase64DecodedBytes(p.imageBase64);
           if (totalDecodedBytes > MAX_TOTAL_DECODED_BYTES) {
             return NextResponse.json(
@@ -140,11 +158,15 @@ export async function POST(req: NextRequest) {
           }
           pageInputs.push({
             base64Data: p.imageBase64,
-            mimeType: p.mimeType || "image/jpeg",
+            mimeType: check.mimeType,
           });
         }
       }
     } else if (typeof imageBase64 === "string" && imageBase64.trim()) {
+      const check = validateUploadedPayload(imageBase64, mimeType);
+      if (!check.valid) {
+        return NextResponse.json({ error: check.error }, { status: 400 });
+      }
       totalDecodedBytes += estimateBase64DecodedBytes(imageBase64);
       if (totalDecodedBytes > MAX_TOTAL_DECODED_BYTES) {
         return NextResponse.json(
@@ -157,7 +179,7 @@ export async function POST(req: NextRequest) {
       }
       pageInputs.push({
         base64Data: imageBase64,
-        mimeType: mimeType || "image/jpeg",
+        mimeType: check.mimeType,
       });
     }
 
@@ -172,7 +194,7 @@ export async function POST(req: NextRequest) {
       if (auditFetchErr || !auditRecord) {
         return NextResponse.json(
           {
-            error: `Audit record not found: ${auditFetchErr?.message || "Invalid ID"}`,
+            error: "Audit record not found.",
           },
           { status: 404 }
         );
@@ -214,6 +236,12 @@ export async function POST(req: NextRequest) {
       // Download EVERY staged page in order so multi-page SOAs never drop pages 2..N
       for (const staged of stagedFiles) {
         if (!staged.path) continue;
+        if (!isOwnedStoragePath(staged.path, user.id)) {
+          return NextResponse.json(
+            { error: "Forbidden: Invalid or unowned statement file path." },
+            { status: 403 }
+          );
+        }
         const { data: fileBlob, error: downloadErr } = await supabase.storage
           .from("bill-uploads")
           .download(staged.path);
@@ -276,6 +304,16 @@ export async function POST(req: NextRequest) {
 
     // 3. Run Gemini Flash Vision OCR across all pages and merge
     const extractedData = await extractMultiPageBillWithGemini(pageInputs);
+
+    // 3a. Load targeted candidate packages for the extracted codes & diagnosis
+    const catalog = await loadCandidatePackagesForBill(supabase, {
+      codes: extractedData.case_rate_codes_detected,
+      diagnosisText:
+        extractedData.primary_diagnosis || extractedData.diagnosis_or_procedure,
+    });
+    if (catalog.error) {
+      return NextResponse.json({ error: catalog.error }, { status: 503 });
+    }
 
     // 3b. Auto-discover and cache missing PhilHealth Case Rate packages via Gemini
     //     when the bill's diagnosis or RVS/ICD-10 code is not yet in the DB catalog

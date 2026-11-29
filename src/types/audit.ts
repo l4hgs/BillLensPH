@@ -234,6 +234,14 @@ export interface AuditFlag {
   item_id?: string;
 }
 
+export type PackageCategory =
+  | "Surgical"
+  | "Medical"
+  | "Cardiovascular"
+  | "Maternal"
+  | "Renal"
+  | "General";
+
 export interface MatchedCasePackage {
   code: string;
   keyword: string;
@@ -242,6 +250,7 @@ export interface MatchedCasePackage {
   prof_fee: number;
   /** Human-readable inclusions from the PhilHealth circular (display only). */
   inclusive_items: string[];
+  category?: PackageCategory;
   circular_id?: string;
   /** Official circular reference (e.g., "PC-2024-0037"). */
   circular_number?: string;

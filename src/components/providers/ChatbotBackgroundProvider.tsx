@@ -134,12 +134,12 @@ export function ChatbotBackgroundProvider({
 
   const isStreaming = status === "submitted" || status === "streaming";
 
-  // Restore messages from localStorage whenever selected audit changes
+  // Restore messages from sessionStorage whenever selected audit changes (RA 10173: avoid persistent PHI in localStorage)
   useEffect(() => {
     if (typeof window === "undefined") return;
     const storageKey = `billlens_chat_${selectedAuditId || "general"}`;
     try {
-      const raw = localStorage.getItem(storageKey);
+      const raw = sessionStorage.getItem(storageKey);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -154,15 +154,15 @@ export function ChatbotBackgroundProvider({
     isHydratedRef.current = true;
   }, [selectedAuditId, setMessages]);
 
-  // Persist messages to localStorage when updated
+  // Persist messages to sessionStorage when updated
   useEffect(() => {
     if (typeof window === "undefined" || !isHydratedRef.current) return;
     const storageKey = `billlens_chat_${selectedAuditId || "general"}`;
     try {
       if (messages.length > 0) {
-        localStorage.setItem(storageKey, JSON.stringify(messages));
+        sessionStorage.setItem(storageKey, JSON.stringify(messages));
       } else {
-        localStorage.removeItem(storageKey);
+        sessionStorage.removeItem(storageKey);
       }
     } catch {
       // Storage quota or serialization fallback
@@ -234,7 +234,7 @@ export function ChatbotBackgroundProvider({
     if (typeof window !== "undefined") {
       const storageKey = `billlens_chat_${selectedAuditId || "general"}`;
       try {
-        localStorage.removeItem(storageKey);
+        sessionStorage.removeItem(storageKey);
       } catch {
         // Fallback
       }

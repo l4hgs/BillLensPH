@@ -1,67 +1,104 @@
-Ran project file structure scan
-Ran read config and roadmap
+# Project Status: BillLens PH
 
-# Project Analysis: BillLens PH
+*Last updated: November 29, 2026*
 
 ## Project Purpose
 
-BillLens PH is a mobile-first web app for Filipino patients and their families. It reads hospital Itemized Statements of Account (ISAs) with AI OCR, audits them against PhilHealth case rates and Senior/PWD discount law, and produces a printable negotiation brief. It also has an AI chat assistant that helps with PhilHealth rules and Malasakit, DSWD and PCSO assistance.
+BillLens PH is a responsive, editorial-first web application for Filipino patients and their families. It parses hospital Itemized Statements of Account (ISAs) using multi-page Gemini Vision OCR, audits charges against **8,900+ verified PhilHealth All Case Rates (ACR)** and statutory Senior Citizen / PWD discount laws, flags unbundled supplies and billing discrepancies, and produces a printable A4 Negotiation Brief alongside an interactive Billy Copilot chat assistant for PhilHealth, Malasakit Center, DSWD AICS, and PCSO MAP guidance.
 
-## Tech Stack Summary
+---
 
-| Layer            | Technologies                                                                                               |
-| ---------------- | ---------------------------------------------------------------------------------------------------------- |
-| Languages        | TypeScript, SQL (PostgreSQL), plain JS (seed script)                                                       |
-| Frontend         | Next.js 16.4.6 (App Router, Turbopack), React 19.3, Tailwind CSS v4, Shadcn-style primitives, Lucide React |
-| Backend          | Next.js Route Handlers, Vercel AI SDK v7 (`ai`, `@ai-sdk/react`, `@ai-sdk/google`), Gemini REST API        |
-| Database / infra | Supabase (Postgres, Auth, Storage, RLS) via `@supabase/ssr`; Vitest for tests; planned hosting on Vercel   |
+## Tech Stack & Deployment Summary
+
+| Layer | Technologies & Configuration |
+| --- | --- |
+| **Production Hosting** | Live on Vercel (`https://billlens-ph-rccocantos.vercel.app`) |
+| **Languages** | TypeScript, SQL (PostgreSQL), JavaScript (CLI scripts), Python (`pdfplumber` Annex parser) |
+| **Frontend** | Next.js 16.4.6 (App Router, Turbopack), React 19.3.0, Tailwind CSS v4, Lucide React, Shadcn-style primitives |
+| **Backend & AI** | Next.js Route Handlers, Vercel AI SDK v7 (`ai`, `@ai-sdk/react`, `@ai-sdk/google`), Google Gemini REST API |
+| **Database & Auth** | Supabase (PostgreSQL + `pg_trgm`, Auth, private Storage, RLS) via `@supabase/ssr` cookie-backed PKCE for Google OAuth and email/password auth |
+| **Security & Privacy** | Global HTTP security headers (`CSP`, `HSTS`, `X-Frame-Options`, `nosniff`), per-user sliding-window rate limiting, magic-byte upload validation, `<untrusted_bill_data>` prompt delimiters, RA 10173 `sessionStorage` chat isolation + sign-out purge |
+| **Verification** | Vitest v5.1.0 (**8 test files, 58 passing tests**), `tsc --noEmit` (0 errors), ESLint 9 (0 errors) |
+
+---
 
 ## Frontend Status
 
-- **Entry points**: [layout.tsx](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/layout.tsx), [page.tsx](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/page.tsx), and [middleware.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/middleware.ts), which refreshes the Supabase session.
-- **UI / framework**: Custom `ui/` primitives (button, card, badge) and layout pieces (Header, BottomNav, MobileContainer). Styling is mobile-first with pill buttons and `#2563EB` accents.
-- **State / routing**: Local React state per page, with Supabase reads from the browser client. Chat uses `useChat` with `DefaultChatTransport`. Audit Studio edits are stored inside `raw_extracted_data.overrides`. There is no global store.
-- **Key features**:
-  - `/scanner`: capture or upload, client-side compression, staging to Storage, AI OCR trigger, and a 3-way Regular / Senior / PWD selector.
-  - `/audits` and `/audits/[id]`: archive and Audit Studio, with traffic-light tiers, an Override modal and the Copilot drawer.
-  - `/audits/[id]/brief`: printable negotiation brief.
-  - `/copilot`: standalone chat with an audit picker.
-  - `/rates`: case-rate directory read from the database, a staff tool for adding or importing circulars, and AI auto-discovery.
-  - `/auth`: email and Google OAuth.
+- **Auth-Gated App Shell & Marketing Separation**:
+  - Public landing page (`/`, [HomeClient.tsx](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/components/home/HomeClient.tsx)) with scroll-reactive parallax vector backdrop (`ScrollVectorBackdrop`), separated from the signed-in workspace shell.
+  - [Header.tsx](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/components/layout/Header.tsx) shows only the brand logo and **Sign In** button when signed out, revealing the 4 app tabs (**Scan Hub**, **Audits**, **PhilHealth Rates**, **AI Chatbot**) only after authentication; purges client chat/admin storage keys on sign-out.
+  - [BottomNav.tsx](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/components/layout/BottomNav.tsx) renders only when signed in on workspace routes (hidden on `/` and `/auth`).
+  - [middleware.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/supabase/middleware.ts) redirects unauthenticated requests on `/scanner`, `/audits`, `/rates`, `/chatbot`, and `/copilot` to `/auth?next=<path>`.
+- **Core Pages & Workflows**:
+  - **`/scanner`**: Multi-page image/PDF capture & upload, client-side compression, private Storage staging, 3-way Regular / Senior / PWD selector, facility/accommodation context, and background OCR execution.
+  - **`/audits`**: Saved audits list (`Today` · `This week` · `Older` · `All Documents` time filters), full **Audit Protection Total** aligned with Audit Studio `potentialSavings`, and Storage+DB delete support (`DELETE /api/audit/[id]`).
+  - **`/audits/[id]`**: Interactive Audit Studio with sticky side-by-side bill viewer, natural-flow line items with compact expandable statutory basis (`AuditLineItemRow.tsx`), 4 traffic-light filters (`Fully Covered`, `Review-Worthy`, `Verify Items`, `Out-of-Pocket`), inline overrides, and smooth slide-over Billy Copilot drawer (`AuditCopilotDrawer.tsx`).
+  - **`/audits/[id]/brief`**: Printable A4 Negotiation Brief ([NegotiationBriefDocument.tsx](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/components/audit/NegotiationBriefDocument.tsx)) citing PhilHealth circulars, statutory discount reconciliation, entitled vs. credited PhilHealth KPI, and facility-aware financial assistance routing.
+  - **`/rates`**: Server-side paginated directory (`50/page`, debounced search, category tabs, `Include Expired Pre-2025 Rates` toggle sorting expired rows first, mobile-optimized layout, AI Auto-Discover, and admin Circular Compiler modal).
+  - **`/chatbot` & `/copilot`**: Standalone Billy Copilot with audit context picker and RA 10173 `sessionStorage` chat isolation.
+  - **`/auth`**: Google OAuth and email/password authentication with strict Sign In vs. Create Account separation ([auth/callback/route.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/auth/callback/route.ts)).
 
-## Backend Status
+---
 
-- **Entry points**: Route handlers under [src/app/api](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/api) plus the auth callback.
-- **API / services**:
-  - `POST /api/audit/ocr`: multi-page Gemini Vision OCR → AI discovery of missing case rates → `runAuditEngine` → saves to `audits`.
-  - `POST /api/audit/chat`: streaming Gemini chat with the audit context added to the system prompt.
-  - `GET/POST /api/rates`: reads the catalog and imports single, JSON or CSV packages (sign-in required).
-  - `POST /api/rates/discover`: Gemini lookup of a case rate, saved to the database on a best-effort basis.
-- **Data layer**:
-  - Five migrations: initial schema, storage, item aliases, versioned packages with `statutory_rules`, and catalog admin RLS.
-  - Seeds: SQL plus `philhealth_catalog.json` (18 packages, 185 aliases), loaded by `npm run seed:packages`.
-- **Key modules**:
-  - [auditEngine.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/auditEngine.ts): the audit itself. Checks unbundled supplies, separate HCI and PF caps, the Senior/PWD discount order (VAT → 20% → PhilHealth), and flags `wrong_deduction_sequence`.
-  - [packageCatalog.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/packageCatalog.ts): loads the catalog, picks the rate valid on the bill's date, and handles CSV/JSON upserts.
-  - [caseRateDiscovery.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/caseRateDiscovery.ts): AI fallback for case rates not yet in the catalog.
-  - Also: [itemMatcher.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/itemMatcher.ts), [gemini.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/gemini.ts) and `clockSkewFetch.ts`.
+## Backend & Database Status (`001`–`011`)
 
-## Notable Observations
+### Applied Migrations
+1. [001_initial_schema.sql](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/supabase/migrations/001_initial_schema.sql): Core `profiles`, `philhealth_packages`, and `audits` tables with RLS.
+2. [002_storage_setup.sql](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/supabase/migrations/002_storage_setup.sql): Private `bill-uploads` Storage bucket (15 MB limit, MIME allowlist, `auth.uid()` folder RLS).
+3. [003_package_item_aliases.sql](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/supabase/migrations/003_package_item_aliases.sql): `package_item_aliases` table for normalized bundled-supply matching.
+4. [004_versioned_packages_and_statutory_rules.sql](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/supabase/migrations/004_versioned_packages_and_statutory_rules.sql): Date-versioned `(case_code, effective_from)` packages and `statutory_rules` table.
+5. [005_catalog_admin_rls.sql](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/supabase/migrations/005_catalog_admin_rls.sql): Initial catalog write RLS policies.
+6. [006_catalog_admin_and_verification.sql](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/supabase/migrations/006_catalog_admin_and_verification.sql): `profiles.role = 'admin'` enforcement, `is_verified`, and `audits.statutory_discount_type`.
+7. [007_member_eligibility_snapshot.sql](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/supabase/migrations/007_member_eligibility_snapshot.sql): `audits.eligibility_snapshot` (JSONB) and default eligibility fields on `profiles`.
+8. [008_protect_profile_role.sql](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/supabase/migrations/008_protect_profile_role.sql): `prevent_profile_role_escalation` trigger, `member`-locked profile insert policy, and admin-only `DELETE` RLS policies.
+9. [009_circular_versioning_and_facility_ownership.sql](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/supabase/migrations/009_circular_versioning_and_facility_ownership.sql): `circular_number`, `superseded_by`, `facility_ownership`, and `no_ward_bed_available`.
+10. [010_sync_2025_cardiac_dialysis_and_dedup.sql](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/supabase/migrations/010_sync_2025_cardiac_dialysis_and_dedup.sql): Deduplicates unverified AI rows against verified codes and syncs `2025-01-01` active rates for `93458`, `92920`, and `90935` (`PC-2024-0023`).
+11. [011_acr_scale_indexes.sql](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/supabase/migrations/011_acr_scale_indexes.sql): Enables `pg_trgm`, adds `category` column with deterministic backfill, and adds GIN trigram (`procedure_keyword`) + composite B-tree (`case_code, effective_from DESC, effective_to`, `category, effective_to`) indexes for 10,000+ rows.
 
-- **The Senior/PWD choice is only half connected.** The new selector in `StatementStagingCard` keeps Senior vs PWD in local state and sends only `isSeniorOrPwd` up. Neither the OCR route nor the Audit Studio passes `statutoryDiscountType`, so the engine treats every privileged patient as Senior. PWD citations (PDAO, RA 10754) never reach saved audits.
-- **`is_vat_exempt` is never filled in.** The Gemini OCR prompt doesn't extract it, so the engine only notices VAT-exempt items when the description happens to say "VAT-exempt".
-- **AI-generated rates go into the official catalog.** OCR auto-discovery and `/api/rates/discover` write Gemini output into `philhealth_packages`. These rows are marked only by `source_url = ai_grounded:*`. There is no review step, and `/rates` badges them, but the engine trusts them the same as official circulars.
-- **Catalog write permissions are too broad.** Under `005_catalog_admin_rls.sql`, any signed-in user can change rates. Staff-only access (`profiles.role`) is still pending, per `backend_followup.md`.
-- **Open follow-ups** from `backend_followup.md`:
-  - Fair out-of-pocket doesn't yet subtract the HCI/PF shortfall.
-  - `statutory_rules` isn't picked by date.
-  - OCR doesn't run automatically after upload.
-  - The member eligibility snapshot (migration 006) hasn't been built.
-- **Tests are narrow.** There are 13 Vitest tests, all on the engine, matcher, catalog and discovery helpers. No API route, UI or end-to-end tests exist.
-- **Repo state:** about 31 uncommitted changes on `master`, covering the backend fix, discovery, the audit-engine changes and the Next.js 16.4.6 upgrade. They should be committed on a feature branch.
-- **Small debt:**
-  - `DEFAULT_CODE_ALIASES` is still a production fallback in `packageCatalog.ts`.
-  - The Gemini API key goes in the request URL query string; a header would be safer.
-  - The model fallback lists are duplicated across `gemini.ts`, `caseRateDiscovery.ts` and the chat route.
-  - Check whether `middleware.ts` is deprecated in this Next.js version (see `node_modules/next/dist/docs/`).
-  - `docs/Implementation_Roadmap.md`'s schema section is out of date: it lacks the versioning columns, aliases and `statutory_rules`.
+### Production Catalog State
+- **8,900 active verified** PhilHealth ACR rows (`PC-2024-0037` Annex A: 4,588 ICD-10 medical rates + Annex B: 4,303 RVS surgical rates + `PC-2024-0023` Hemodialysis).
+- **17 expired pre-2025 verified** historical rows (`PC-2013-0035`) preserved for admission-date time travel.
+- **0 unverified AI rows** (cleaned via `npm run cleanup:ai-rates -- --all`).
+
+### API Route Handlers & Scale Architecture
+- `POST /api/audit/ocr` (rate-limited `10/10m`, MIME + magic-byte validation, `isOwnedStoragePath` check, `loadCandidatePackagesForBill`, duplicate-safe AI discovery).
+- `DELETE /api/audit/[id]` (ownership-verified Storage + DB cleanup).
+- `POST /api/audit/chat` (rate-limited `30/10m`, 30-message / 4,000-char caps, `<untrusted_bill_data>` delimiters, `loadCandidatePackagesForBill`).
+- `GET/POST /api/rates` (auth-gated `GET` with server-side pagination + scoped aliases; admin-only `POST`).
+- `POST /api/rates/discover` (rate-limited `15/10m`), `POST /api/rates/compile` (admin-only, rate-limited `10/10m`, targeted candidate diffing), `POST /api/rates/publish` (admin-only atomic version chaining).
+
+---
+
+## Audit Engine & Statutory Compliance
+
+Core modules: [auditEngine.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/auditEngine.ts), [packageCatalog.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/packageCatalog.ts), [billingClassification.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/billingClassification.ts), [itemMatcher.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/itemMatcher.ts):
+
+- **Senior Citizen (RA 9994 / OSCA) & PWD (RA 10754 / PDAO)** differentiation end-to-end.
+- **Two-Tier VAT Classification** (`NIRC Sec. 109(G)` VAT-exempt services vs. VAT-inclusive goods) and unified credit classification (`Less: 12% VAT Exemption` folded into `statutory_discount`, never double-counted as cash/HMO payment).
+- **Mandatory Deduction Sequence** (`12% VAT Exemption` → `20% Senior/PWD Discount` → `PhilHealth Case Rate` last per **PhilHealth Advisory 2023-0036**).
+- **Official ACR Splits & 2nd Case Rate Rule**: RVS `60/40` vs. ICD-10 `70/30` splits, `100% #1 + 50% #2` cap, HCI/PF shortfall subtraction in `fair_out_of_pocket`, and facility/room-aware NBB branching (Malasakit Center RA 11463 vs. DSWD AICS / PCSO MAP / DOH MAIP).
+
+---
+
+## Automated Verification (58 Vitest Tests)
+
+- **`npm test`**: **8 test files / 58 tests passed**:
+  - [auditEngine.test.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/__tests__/auditEngine.test.ts) (28 tests)
+  - [acrScale.test.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/__tests__/acrScale.test.ts) (9 tests)
+  - [securityHardening.test.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/__tests__/securityHardening.test.ts) (5 tests)
+  - [packageCatalog.test.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/__tests__/packageCatalog.test.ts) (4 tests)
+  - [routes.test.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/app/api/__tests__/routes.test.ts) (4 tests)
+  - [auditOverrides.test.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/__tests__/auditOverrides.test.ts) (3 tests)
+  - [circularCompiler.test.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/__tests__/circularCompiler.test.ts) (3 tests)
+  - [chatbotGuardrails.test.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/__tests__/chatbotGuardrails.test.ts) (2 tests)
+- **`npx tsc --noEmit`**: Passed (0 errors).
+- **`npm run lint`**: Passed (0 errors).
+
+---
+
+## Remaining Nice-to-Have / Future Enhancements
+
+- **Distributed Rate Limiting**: Swap the in-memory sliding window in [src/lib/rateLimit.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/lib/rateLimit.ts) to Upstash Redis for multi-region Vercel serverless instances.
+- **Playwright E2E Smoke Tests**: Add end-to-end browser coverage for `/auth`, `/scanner`, `/audits/[id]`, `/audits/[id]/brief`, and `/rates`.
+- **Next.js 16 `proxy.ts` Migration**: Evaluate migrating [src/middleware.ts](file:///C:/Users/alodi/OneDrive/Desktop/BillLensPH/src/middleware.ts) to Next.js 16's `proxy.ts` convention.
+- **Server-Side Chat History (Optional)**: Move Billy chat transcripts from `sessionStorage` to an RLS-protected `chat_messages` table tied to `audits.id` cascade delete.

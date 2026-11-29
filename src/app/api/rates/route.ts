@@ -1,25 +1,50 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import {
-  loadPackageCatalog,
+  loadPaginatedPackageCatalog,
   normalizeSeedPackage,
   parseCatalogCsv,
+  parseRatesPaginationParams,
   upsertCatalogPackages,
   type SeedPackageInput,
 } from "@/lib/packageCatalog";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const catalog = await loadPackageCatalog(supabase);
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) {
+      return NextResponse.json(
+        { error: "Authentication required." },
+        { status: 401 }
+      );
+    }
+
+    const params = parseRatesPaginationParams(req.nextUrl.searchParams);
+    const catalog = await loadPaginatedPackageCatalog(supabase, params);
     if (catalog.error) {
       return NextResponse.json(
-        { error: catalog.error, packages: [] },
+        {
+          error: catalog.error,
+          packages: [],
+          totalCount: 0,
+          historicalCount: 0,
+          page: params.page,
+          pageSize: params.limit,
+          totalPages: 0,
+        },
         { status: 503 }
       );
     }
     return NextResponse.json({
       packages: catalog.packages,
+      totalCount: catalog.totalCount,
+      historicalCount: catalog.historicalCount,
+      page: catalog.page,
+      pageSize: catalog.pageSize,
+      totalPages: catalog.totalPages,
       statutoryRule: catalog.statutoryRule ?? null,
     });
   } catch (err: unknown) {
@@ -113,12 +138,22 @@ export async function POST(req: NextRequest) {
     }
 
     const stats = await upsertCatalogPackages(supabase, inputs);
-    const updatedCatalog = await loadPackageCatalog(supabase);
+    const updatedCatalog = await loadPaginatedPackageCatalog(supabase, {
+      q: "",
+      category: "All",
+      page: 1,
+      limit: 50,
+      includeHistorical: false,
+    });
 
     return NextResponse.json({
       success: true,
       ...stats,
       packages: updatedCatalog.packages,
+      totalCount: updatedCatalog.totalCount,
+      page: updatedCatalog.page,
+      pageSize: updatedCatalog.pageSize,
+      totalPages: updatedCatalog.totalPages,
     });
   } catch (err: unknown) {
     console.error("POST /api/rates error:", err);

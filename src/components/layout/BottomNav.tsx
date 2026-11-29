@@ -1,31 +1,57 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Home,
   Scan,
   FolderArchive,
   ShieldCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { createClient } from "@/lib/supabase/client";
 import { useScanBackground } from "@/components/providers/ScanBackgroundProvider";
 import { useChatbotBackground } from "@/components/providers/ChatbotBackgroundProvider";
 
 export function BottomNav() {
   const pathname = usePathname();
+  const [isSignedIn, setIsSignedIn] = useState(false);
+
+  useEffect(() => {
+    const supabase = createClient();
+    supabase.auth
+      .getSession()
+      .then(({ data: { session } }) => {
+        setIsSignedIn(Boolean(session?.user));
+      })
+      .catch(() => setIsSignedIn(false));
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setIsSignedIn(Boolean(session?.user));
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [pathname]);
+
   const { isBusy: isScanning } = useScanBackground();
   const { isStreaming: isChatStreaming, hasUnreadMessage } =
     useChatbotBackground();
 
+  // Hide mobile app tab bar when signed out, on landing page, or on auth pages
+  if (!isSignedIn || pathname === "/" || pathname.startsWith("/auth")) {
+    return null;
+  }
+
   const navLinks = [
-    { label: "Home", shortLabel: "Home", href: "/", icon: Home },
     { label: "Scan Hub", shortLabel: "Scan Hub", href: "/scanner", icon: Scan },
     {
-      label: "Archive",
-      shortLabel: "Archive",
+      label: "Audits",
+      shortLabel: "Audits",
       href: "/audits",
       icon: FolderArchive,
     },

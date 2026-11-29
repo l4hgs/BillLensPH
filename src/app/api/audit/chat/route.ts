@@ -15,12 +15,13 @@ import {
   runAuditEngine,
 } from "@/lib/auditEngine";
 import { getGeminiModelFallbackList } from "@/lib/gemini";
-import { loadPackageCatalog } from "@/lib/packageCatalog";
+import { loadCandidatePackagesForBill } from "@/lib/packageCatalog";
 import {
   applyOverridesToBill,
   statusOverridesFrom,
 } from "@/lib/auditOverrides";
 import { buildSystemPrompt } from "@/lib/chatbotPrompt";
+import { checkRateLimit, rateLimitResponse } from "@/lib/rateLimit";
 import type {
   AuditEngineResult,
   AuditOverrides,
@@ -28,6 +29,8 @@ import type {
 } from "@/types/audit";
 
 export const maxDuration = 60;
+const MAX_CHAT_MESSAGES = 30;
+const MAX_CHAT_MESSAGE_CHARS = 4_000;
 
 function isAuditEngineResult(value: unknown): value is AuditEngineResult {
   return (
@@ -111,6 +114,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const rateCheck = checkRateLimit(`chat:${user.id}`, {
+      limit: 30,
+      windowMs: 10 * 60 * 1000,
+    });
+    if (!rateCheck.allowed) {
+      return rateLimitResponse(rateCheck.retryAfterSeconds);
+    }
+
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
@@ -151,13 +162,31 @@ export async function POST(req: NextRequest) {
       ? body.audit_snapshot
       : null;
 
-    const uiMessages = normalizeToUIMessages(body.messages);
-    if (uiMessages.length === 0) {
+    const rawMessages = normalizeToUIMessages(body.messages);
+    if (rawMessages.length === 0) {
       return NextResponse.json(
         { error: "At least one chat message is required." },
         { status: 400 }
       );
     }
+
+    for (const msg of rawMessages) {
+      const charCount = msg.parts.reduce(
+        (sum, part) =>
+          sum + (part.type === "text" && typeof part.text === "string" ? part.text.length : 0),
+        0
+      );
+      if (charCount > MAX_CHAT_MESSAGE_CHARS) {
+        return NextResponse.json(
+          {
+            error: `Chat message exceeds the ${MAX_CHAT_MESSAGE_CHARS.toLocaleString()}-character limit.`,
+          },
+          { status: 400 }
+        );
+      }
+    }
+
+    const uiMessages = rawMessages.slice(-MAX_CHAT_MESSAGES);
 
     // 1. Fetch audit context from Supabase if audit_id is provided
     let resolvedAudit: AuditEngineResult | null = clientSnapshot;
@@ -207,7 +236,11 @@ export async function POST(req: NextRequest) {
                   raw.ocr.eligibility_snapshot
               );
 
-              const catalog = await loadPackageCatalog(supabase);
+              const catalog = await loadCandidatePackagesForBill(supabase, {
+                codes: raw.ocr.case_rate_codes_detected,
+                diagnosisText:
+                  raw.ocr.primary_diagnosis || raw.ocr.diagnosis_or_procedure,
+              });
 
               resolvedAudit = runAuditEngine(
                 applyOverridesToBill(raw.ocr, overrides),

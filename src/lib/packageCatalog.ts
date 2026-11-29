@@ -270,6 +270,7 @@ export function toCatalogPackage(
     source_url?: string | null;
     is_verified?: boolean | null;
     is_estimated_split?: boolean | null;
+    category?: string | null;
   },
   aliases?: PackageAlias[]
 ): CatalogPackage {
@@ -315,6 +316,11 @@ export function toCatalogPackage(
     source_url: row.source_url ?? null,
     is_verified: isVerified,
     ...(resolvedEstimatedSplit ? { is_estimated_split: true } : {}),
+    ...(row.category
+      ? {
+          category: row.category as CatalogPackage["category"],
+        }
+      : {}),
     aliases: resolvedAliases,
   };
 }
@@ -516,6 +522,397 @@ export async function loadPackageCatalog(
 
   return {
     packages: (packageRows as PackageRow[]).map((row) =>
+      toCatalogPackage(row, aliasesByPackage.get(row.id))
+    ),
+    statutoryRule,
+    statutoryRules,
+    error: null,
+  };
+}
+
+const VALID_RATE_CATEGORIES = new Set([
+  "All",
+  "Surgical",
+  "Medical",
+  "Cardiovascular",
+  "Maternal",
+  "Renal",
+  "General",
+]);
+
+export interface RatesPaginationParams {
+  q: string;
+  category: string;
+  page: number;
+  limit: number;
+  includeHistorical: boolean;
+}
+
+export interface PaginatedCatalogResult {
+  packages: CatalogPackage[];
+  totalCount: number;
+  historicalCount: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  statutoryRule?: StatutoryRule;
+  error: string | null;
+}
+
+export function parseRatesPaginationParams(
+  searchParams: URLSearchParams
+): RatesPaginationParams {
+  const q = (searchParams.get("q") || "").trim();
+  const rawCat = (searchParams.get("category") || "All").trim();
+  const category = VALID_RATE_CATEGORIES.has(rawCat) ? rawCat : "All";
+
+  const parsedPage = Number.parseInt(searchParams.get("page") || "1", 10);
+  const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+
+  const parsedLimit = Number.parseInt(searchParams.get("limit") || "50", 10);
+  const limit =
+    Number.isFinite(parsedLimit) && parsedLimit >= 1
+      ? Math.min(parsedLimit, 100)
+      : 50;
+
+  const rawHist = (searchParams.get("includeHistorical") || "false")
+    .trim()
+    .toLowerCase();
+  const includeHistorical = rawHist === "true" || rawHist === "1";
+
+  return { q, category, page, limit, includeHistorical };
+}
+
+function sanitizePostgrestLike(raw: string): string {
+  return raw
+    .replace(/[\r\n\t"'`]/g, " ")
+    .replace(/[,()%*\\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 100);
+}
+
+async function loadScopedAliases(
+  supabase: SupabaseClient<Database>,
+  packageIds: string[]
+): Promise<Map<string, PackageAlias[]>> {
+  const aliasesByPackage = new Map<string, PackageAlias[]>();
+  if (packageIds.length === 0) return aliasesByPackage;
+
+  const { data: aliasRows } = await supabase
+    .from("package_item_aliases")
+    .select("package_id, alias, kind")
+    .in("package_id", packageIds);
+
+  for (const row of (aliasRows ?? []) as Array<
+    Pick<AliasRow, "package_id" | "alias" | "kind">
+  >) {
+    const list = aliasesByPackage.get(row.package_id) ?? [];
+    list.push(toAlias(row));
+    aliasesByPackage.set(row.package_id, list);
+  }
+
+  return aliasesByPackage;
+}
+
+async function loadStatutoryRulesTable(
+  supabase: SupabaseClient<Database>
+): Promise<{ statutoryRule?: StatutoryRule; statutoryRules: StatutoryRule[] }> {
+  let statutoryRule: StatutoryRule | undefined;
+  let statutoryRules: StatutoryRule[] = [];
+  try {
+    const { data: ruleRows } = await supabase
+      .from("statutory_rules")
+      .select("*");
+    if (Array.isArray(ruleRows) && ruleRows.length > 0) {
+      statutoryRules = (ruleRows as StatutoryRuleRow[]).map((r) =>
+        toStatutoryRule(r)
+      );
+      statutoryRule = selectStatutoryRuleForDate(statutoryRules);
+    }
+  } catch {
+    // Optional table before migration 004 is applied
+  }
+  return { statutoryRule, statutoryRules };
+}
+
+/**
+ * Server-side paginated catalog loader for `GET /api/rates`.
+ * Supports 9,000+ rows using Postgres trigram search, category filtering,
+ * active-only default filtering, and `.in("package_id", pageIds)` scoped aliases.
+ */
+export async function loadPaginatedPackageCatalog(
+  supabase: SupabaseClient<Database>,
+  params: RatesPaginationParams,
+  todayIso: string = new Date().toISOString().slice(0, 10)
+): Promise<PaginatedCatalogResult> {
+  const from = (params.page - 1) * params.limit;
+  const to = from + params.limit - 1;
+  const safeQ = sanitizePostgrestLike(params.q);
+
+  const buildQuery = (applyCategoryFilter: boolean) => {
+    let query = supabase
+      .from("philhealth_packages")
+      .select("*", { count: "exact" });
+
+    if (!params.includeHistorical) {
+      query = query.or(`effective_to.is.null,effective_to.gte.${todayIso}`);
+    }
+
+    if (applyCategoryFilter && params.category !== "All") {
+      query = query.eq(
+        "category",
+        params.category as NonNullable<PackageRow["category"]>
+      );
+    }
+
+    if (safeQ.length > 0) {
+      query = query.or(
+        `case_code.ilike.%${safeQ}%,procedure_keyword.ilike.%${safeQ}%,circular_number.ilike.%${safeQ}%,circular_id.ilike.%${safeQ}%`
+      );
+    }
+
+    if (params.includeHistorical && safeQ.length === 0) {
+      return query
+        .order("effective_to", { ascending: false, nullsFirst: false })
+        .order("procedure_keyword", { ascending: true })
+        .order("effective_from", { ascending: false })
+        .range(from, to);
+    }
+
+    return query
+      .order("procedure_keyword", { ascending: true })
+      .order("effective_from", { ascending: false })
+      .range(from, to);
+  };
+
+  let { data: packageRows, count, error: packageError } = await buildQuery(true);
+
+  // Graceful fallback if migration 011 (`category` column) has not yet been applied
+  if (
+    packageError &&
+    params.category !== "All" &&
+    /category/i.test(packageError.message)
+  ) {
+    const fallback = await buildQuery(false);
+    packageRows = fallback.data;
+    count = fallback.count;
+    packageError = fallback.error;
+  }
+
+  if (packageError) {
+    return {
+      packages: [],
+      totalCount: 0,
+      historicalCount: 0,
+      page: params.page,
+      pageSize: params.limit,
+      totalPages: 0,
+      error: `Could not load PhilHealth packages: ${packageError.message}`,
+    };
+  }
+
+  const rows = (packageRows ?? []) as PackageRow[];
+  const pageIds = rows.map((r) => r.id).filter(Boolean);
+
+  const [aliasesByPackage, { statutoryRule }, histResult] = await Promise.all([
+    loadScopedAliases(supabase, pageIds),
+    loadStatutoryRulesTable(supabase),
+    supabase
+      .from("philhealth_packages")
+      .select("id", { count: "exact", head: true })
+      .lt("effective_to", todayIso),
+  ]);
+
+  const totalCount = typeof count === "number" ? count : rows.length;
+  const totalPages = totalCount > 0 ? Math.ceil(totalCount / params.limit) : 0;
+  const historicalCount =
+    typeof histResult.count === "number" ? histResult.count : 0;
+
+  return {
+    packages: rows.map((row) =>
+      toCatalogPackage(row, aliasesByPackage.get(row.id))
+    ),
+    totalCount,
+    historicalCount,
+    page: params.page,
+    pageSize: params.limit,
+    totalPages,
+    statutoryRule,
+    error: null,
+  };
+}
+
+const CLINICAL_STOPWORDS = new Set([
+  "and",
+  "the",
+  "for",
+  "with",
+  "without",
+  "from",
+  "into",
+  "due",
+  "not",
+  "other",
+  "unspecified",
+  "acute",
+  "chronic",
+  "mild",
+  "moderate",
+  "severe",
+  "high",
+  "low",
+  "risk",
+  "type",
+  "stage",
+  "grade",
+  "class",
+  "status",
+  "post",
+  "pre",
+  "right",
+  "left",
+  "bilateral",
+  "primary",
+  "secondary",
+  "patient",
+  "disease",
+  "disorder",
+  "syndrome",
+  "procedure",
+  "surgery",
+  "open",
+  "total",
+]);
+
+export function extractClinicalSearchTokens(
+  diagnosisText?: string | null,
+  maxTokens = 6
+): string[] {
+  if (!diagnosisText || !diagnosisText.trim()) return [];
+  const rawTokens = diagnosisText
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3 && !CLINICAL_STOPWORDS.has(t));
+
+  return Array.from(new Set(rawTokens)).slice(0, maxTokens);
+}
+
+export interface CandidatePackageLookupOptions {
+  codes?: string[];
+  diagnosisText?: string | null;
+  limit?: number;
+}
+
+/**
+ * Targeted candidate loader for OCR, Audit Studio, Negotiation Brief, Copilot,
+ * and Circular Compiler. Queries only matching `case_code`s and clinical
+ * `procedure_keyword` tokens (capped at `limit`), avoiding Supabase's 1,000-row
+ * PostgREST cap on 9,000+ row ACR catalogs.
+ */
+export async function loadCandidatePackagesForBill(
+  supabase: SupabaseClient<Database>,
+  options: CandidatePackageLookupOptions = {}
+): Promise<PackageCatalogResult> {
+  const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
+  const uniqueCodes = Array.from(
+    new Set(
+      (options.codes ?? [])
+        .map((c) => String(c || "").trim().toUpperCase())
+        .filter(Boolean)
+    )
+  );
+  const tokens = extractClinicalSearchTokens(options.diagnosisText);
+
+  const rowMap = new Map<string, PackageRow>();
+  let firstError: string | null = null;
+
+  const queries: Promise<void>[] = [];
+
+  if (uniqueCodes.length > 0) {
+    queries.push(
+      (async () => {
+        const { data, error } = await supabase
+          .from("philhealth_packages")
+          .select("*")
+          .in("case_code", uniqueCodes);
+        if (error && !firstError) {
+          firstError = `Could not load PhilHealth packages by code: ${error.message}`;
+          return;
+        }
+        for (const row of (data ?? []) as PackageRow[]) {
+          rowMap.set(row.id, row);
+        }
+      })()
+    );
+  }
+
+  if (tokens.length > 0) {
+    const orFilter = tokens
+      .map((token) => `procedure_keyword.ilike.%${sanitizePostgrestLike(token)}%`)
+      .filter((clause) => !clause.endsWith("%%"))
+      .join(",");
+
+    if (orFilter) {
+      queries.push(
+        (async () => {
+          const { data, error } = await supabase
+            .from("philhealth_packages")
+            .select("*")
+            .or(orFilter)
+            .limit(limit);
+          if (error && !firstError) {
+            firstError = `Could not search PhilHealth packages by diagnosis: ${error.message}`;
+            return;
+          }
+          for (const row of (data ?? []) as PackageRow[]) {
+            rowMap.set(row.id, row);
+          }
+        })()
+      );
+    }
+  }
+
+  // Fallback when neither codes nor diagnosis tokens exist: fetch a bounded active slice
+  if (queries.length === 0) {
+    queries.push(
+      (async () => {
+        const { data, error } = await supabase
+          .from("philhealth_packages")
+          .select("*")
+          .limit(limit);
+        if (error && !firstError) {
+          firstError = `Could not load PhilHealth packages: ${error.message}`;
+          return;
+        }
+        for (const row of (data ?? []) as PackageRow[]) {
+          rowMap.set(row.id, row);
+        }
+      })()
+    );
+  }
+
+  await Promise.all(queries);
+
+  if (firstError && rowMap.size === 0) {
+    return {
+      packages: [],
+      error: firstError,
+    };
+  }
+
+  const candidateRows = Array.from(rowMap.values());
+  const candidateIds = candidateRows.map((r) => r.id).filter(Boolean);
+
+  const [aliasesByPackage, { statutoryRule, statutoryRules }] = await Promise.all([
+    loadScopedAliases(supabase, candidateIds),
+    loadStatutoryRulesTable(supabase),
+  ]);
+
+  return {
+    packages: candidateRows.map((row) =>
       toCatalogPackage(row, aliasesByPackage.get(row.id))
     ),
     statutoryRule,

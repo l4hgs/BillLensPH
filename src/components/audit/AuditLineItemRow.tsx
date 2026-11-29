@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { Pencil, PenLine } from "lucide-react";
 import { TIER_META } from "@/components/audit/TrafficLight";
 import { cn, formatPHP } from "@/lib/utils";
@@ -24,13 +24,15 @@ export function AuditLineItemRow({
   onEdit,
 }: AuditLineItemRowProps) {
   const meta = TIER_META[item.status];
+  const [expanded, setExpanded] = useState(false);
   const totalChanged =
     original !== undefined && original.total_amount !== item.total_amount;
+  const hasLongReason = Boolean(item.flag_reason && item.flag_reason.length > 105);
 
   return (
     <li
       className={cn(
-        "py-4 sm:py-5 px-2 sm:px-3 transition-colors hover:bg-slate-50/70 rounded-lg",
+        "py-3 sm:py-3.5 px-2 sm:px-3 transition-colors hover:bg-slate-50/70 rounded-lg",
         override && "bg-blue-50/30"
       )}
     >
@@ -99,22 +101,35 @@ export function AuditLineItemRow({
       {item.flag_reason && (
         <div
           className={cn(
-            "mt-3 border-l-2 pl-3.5 py-1 text-xs leading-relaxed",
+            "mt-2 border-l-2 pl-3 py-0.5 text-xs leading-snug",
             item.status === "covered" && "border-emerald-500 text-slate-600",
             item.status === "review_worthy" && "border-amber-500 text-slate-600",
             item.status === "itemized_verification" && "border-blue-500 text-slate-600",
             item.status === "out_of_pocket" && "border-rose-500 text-slate-600"
           )}
         >
-          <p>{item.flag_reason}</p>
-          {item.suggested_deduction ? (
-            <p className="mt-1.5 text-slate-500">
-              Potential savings:{" "}
-              <span className="font-bold font-mono tabular-nums text-amber-700">
-                {formatPHP(item.suggested_deduction)}
+          <p className={cn(!expanded && hasLongReason && "line-clamp-1")}>
+            {item.flag_reason}
+          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+            {item.suggested_deduction ? (
+              <span className="text-slate-500">
+                Potential savings:{" "}
+                <span className="font-bold font-mono tabular-nums text-amber-700">
+                  {formatPHP(item.suggested_deduction)}
+                </span>
               </span>
-            </p>
-          ) : null}
+            ) : null}
+            {hasLongReason && (
+              <button
+                type="button"
+                onClick={() => setExpanded((prev) => !prev)}
+                className="font-semibold text-[#2563EB] hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded"
+              >
+                {expanded ? "Show less" : "Full basis"}
+              </button>
+            )}
+          </div>
         </div>
       )}
 

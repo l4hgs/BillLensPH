@@ -122,10 +122,11 @@ PHILIPPINE BILLING CONVENTIONS TO DETECT:
    - "Professional Fee", doctor/surgeon/anesthesiologist fees -> "Professional Fees"
    - Use "Miscellaneous" ONLY for genuinely non-medical items (admission kit, telephone, TV, parking, certificates, administrative fees).
 6. CREDITS ARE NOT LINE ITEMS (PAYMENT/CN column):
-   - Rows such as "Senior Citizen Discount", "SC Discount", "PWD Discount", "PhilHealth", "Payment", "Partial Payment", "Deposit", "HMO", or "Guarantor" are credits. NEVER put them in \`line_items\`.
-   - Put the Senior/PWD discount credit already granted on the SOA into \`senior_pwd_discount_total\` (e.g. "Senior Citizen Discount 1,240.00" -> 1240).
-   - Put cash/deposit/HMO/guarantor payments into \`cash_or_hmo_payments_total\` (e.g. "Payment 4,960.00" -> 4960).
+   - Rows such as "Senior Citizen Discount", "SC Discount", "PWD Discount", "12% VAT Exemption", "Less: 12% VAT Exemption", "PhilHealth", "Payment", "Partial Payment", "Deposit", "HMO", or "Guarantor" are credits. NEVER put them in \`line_items\`.
+   - Put the total statutory Senior/PWD relief already granted on the SOA into \`senior_pwd_discount_total\` — if the SOA lists "20% Senior Citizen Discount" and "12% VAT Exemption" on separate lines, SUM BOTH into \`senior_pwd_discount_total\` (e.g. 5200.00 + 2785.71 = 7985.71). NEVER put a "12% VAT Exemption" line into \`cash_or_hmo_payments_total\`.
+   - Put ONLY actual cash/deposit/HMO/guarantor payments into \`cash_or_hmo_payments_total\` (e.g. "Payment 4,960.00" -> 4960).
    - Put PhilHealth deductions into \`philhealth_total\`.
+   - Preserve exact centavos on every deduction and balance line (never round e.g. 2,785.71 to 2,790).
    - \`gross_total\` is the CHARGES column total only (never the PAYMENT/CN total). \`net_balance_due\` is the printed BALANCE DUE exactly as shown (do not recompute it).
 7. PROFESSIONAL FEES TABLE (multi-doctor PF breakdown):
    - If a separate "Professional Fees Particular" table lists doctors, read each row's \`SR/PWD DISC\` value into \`discount_applied\` and its PHILHEALTH value into \`philhealth_deducted\` for the matching Professional Fee line.

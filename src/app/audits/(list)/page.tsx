@@ -103,7 +103,7 @@ function AuditThumbnail({
 export default function DocumentArchivePage() {
   const toast = useToast();
   const [activeTab, setActiveTab] = useState<
-    "Today" | "This week" | "All Documents" | "Archive"
+    "Today" | "This week" | "Older" | "All Documents"
   >("This week");
   const [searchQuery, setSearchQuery] = useState("");
   const [isLoading, setIsLoading] = useState(true);
@@ -272,7 +272,10 @@ export default function DocumentArchivePage() {
           const isAnalyzed = auditItems.length > 0;
           const flagged =
             Number(audit?.disputed_overcharge_total ?? 0) +
-            Number(audit?.senior_pwd_savings ?? 0);
+            Number(audit?.senior_pwd_savings ?? 0) +
+            Number(audit?.case_rate_shortfall ?? 0) +
+            Number(audit?.nbb_savings ?? 0) +
+            Math.max(0, Number(audit?.arithmetic_discrepancy ?? 0));
           const reviewCount = auditItems.filter(
             (item) => item.status === "review_worthy"
           ).length;
@@ -349,7 +352,7 @@ export default function DocumentArchivePage() {
     } else if (activeTab === "This week") {
       const isLast7d = diffMs <= 7 * 24 * 60 * 60 * 1000 && diffMs >= 0;
       if (!isLast7d) return false;
-    } else if (activeTab === "Archive") {
+    } else if (activeTab === "Older") {
       const isOlderThan7d = diffMs > 7 * 24 * 60 * 60 * 1000;
       if (!isOlderThan7d) return false;
     }
@@ -438,7 +441,7 @@ export default function DocumentArchivePage() {
         aria-label="Statement time filter"
         className="flex items-center gap-4 sm:gap-6 border-b border-slate-200/80 text-xs font-bold overflow-x-auto scrollbar-none"
       >
-        {(["Today", "This week", "All Documents", "Archive"] as const).map(
+        {(["Today", "This week", "Older", "All Documents"] as const).map(
           (tab) => {
             const isActive = activeTab === tab;
             return (

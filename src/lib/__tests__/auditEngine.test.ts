@@ -569,6 +569,57 @@ describe("Versioned packages & Multi-page OCR merge", () => {
     expect(result.disputed_overcharge_total).toBe(950);
   });
 
+  it("skips AI-discovered rows when a verified official package already exists for that case_code", async () => {
+    const bill: ExtractedBillData = {
+      hospital_name: "Sample Medical Center",
+      primary_diagnosis: "Unrecognized clinical label without code",
+      case_rate_codes_detected: [],
+      line_items: [],
+      gross_total: 25000,
+      philhealth_total: 0,
+      senior_pwd_discount_total: 0,
+      net_balance_due: 25000,
+    };
+
+    const verifiedAppendectomy = toCatalogPackage({
+      case_code: "44950",
+      procedure_keyword: "Open Appendectomy",
+      circular_id: "2024-0037",
+      circular_number: "PC-2024-0037",
+      effective_from: "2025-01-01",
+      effective_to: null,
+      is_verified: true,
+      hci_fee: 28080,
+      prof_fee: 18720,
+      total_case_rate: 46800,
+      inclusive_items: ["Standard surgical drapes"],
+    });
+
+    const { packages, discovered } = await ensureBillPackagesInCatalog(
+      null,
+      bill,
+      [verifiedAppendectomy],
+      async () => [
+        normalizeSeedPackage({
+          case_code: "44950",
+          procedure_keyword: "Appendectomy (AI duplicate with older date)",
+          circular_id: "2024-0037",
+          effective_from: "2024-10-01",
+          hci_fee: 28080,
+          prof_fee: 18720,
+          total_case_rate: 46800,
+          inclusive_items: [],
+          aliases: [],
+        }),
+      ]
+    );
+
+    expect(discovered).toHaveLength(0);
+    expect(packages).toHaveLength(1);
+    expect(packages[0].is_verified).toBe(true);
+    expect(packages[0].effective_from).toBe("2025-01-01");
+  });
+
   it("flags WRONG_DEDUCTION_SEQUENCE when hospital subtracts PhilHealth before computing the 20% Senior/PWD discount (PhilHealth Advisory 2023-0036)", () => {
     // Exact audit_engine.md scenario:
     // Gross: ₱112,000 -> VAT-Exempt: ₱100,000 (saves ₱12,000 VAT).

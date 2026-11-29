@@ -256,10 +256,55 @@ export async function ensureBillPackagesInCatalog(
       is_verified: false,
     }));
 
+    // Prevent duplicate AI rows alongside existing verified official circular entries
+    const verifiedCodes = new Set<string>(
+      currentPackages
+        .filter((p) => p.is_verified === true)
+        .map((p) => p.code.trim().toUpperCase())
+    );
+
+    const candidateCodes = Array.from(
+      new Set(
+        seedInputs
+          .map((item) => item.case_code.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
+
+    if (supabase && candidateCodes.length > 0) {
+      try {
+        const { data: verifiedRows } = await supabase
+          .from("philhealth_packages")
+          .select("case_code")
+          .eq("is_verified", true)
+          .in("case_code", candidateCodes);
+        if (Array.isArray(verifiedRows)) {
+          for (const row of verifiedRows) {
+            if (row.case_code) {
+              verifiedCodes.add(row.case_code.trim().toUpperCase());
+            }
+          }
+        }
+      } catch (verifyErr) {
+        console.warn(
+          "Could not verify existing catalog codes before AI caching (falling back to in-memory check):",
+          verifyErr
+        );
+      }
+    }
+
+    const unverifiedNewInputs = seedInputs.filter(
+      (item) => !verifiedCodes.has(item.case_code.trim().toUpperCase())
+    );
+
+    if (unverifiedNewInputs.length === 0) {
+      return { packages: currentPackages, discovered: [] };
+    }
+
     // Best-effort cache into Supabase so future scans and `/rates` have it stored
     if (supabase) {
       try {
-        await upsertCatalogPackages(supabase, seedInputs);
+        await upsertCatalogPackages(supabase, unverifiedNewInputs);
       } catch (cacheErr) {
         console.warn(
           "Auto-discovered PhilHealth package could not be cached to DB (using in-memory for audit):",
@@ -268,24 +313,25 @@ export async function ensureBillPackagesInCatalog(
       }
     }
 
-    const discoveredCatalog: CatalogPackage[] = seedInputs.map((item) =>
-      toCatalogPackage(
-        {
-          case_code: item.case_code,
-          procedure_keyword: item.procedure_keyword,
-          hci_fee: item.hci_fee,
-          prof_fee: item.prof_fee,
-          total_case_rate: item.total_case_rate,
-          inclusive_items: item.inclusive_items,
-          circular_id: item.circular_id,
-          effective_from: item.effective_from,
-          effective_to: item.effective_to ?? null,
-          source_url: item.source_url ?? "ai_grounded:philhealth-acr",
-          is_verified: false,
-          is_estimated_split: item.is_estimated_split,
-        },
-        item.aliases
-      )
+    const discoveredCatalog: CatalogPackage[] = unverifiedNewInputs.map(
+      (item) =>
+        toCatalogPackage(
+          {
+            case_code: item.case_code,
+            procedure_keyword: item.procedure_keyword,
+            hci_fee: item.hci_fee,
+            prof_fee: item.prof_fee,
+            total_case_rate: item.total_case_rate,
+            inclusive_items: item.inclusive_items,
+            circular_id: item.circular_id,
+            effective_from: item.effective_from,
+            effective_to: item.effective_to ?? null,
+            source_url: item.source_url ?? "ai_grounded:philhealth-acr",
+            is_verified: false,
+            is_estimated_split: item.is_estimated_split,
+          },
+          item.aliases
+        )
     );
 
     const existingKeys = new Set(

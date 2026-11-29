@@ -30,7 +30,7 @@ import {
   normalizeStatutoryDiscountType,
   runAuditEngine,
 } from "@/lib/auditEngine";
-import { loadPackageCatalog } from "@/lib/packageCatalog";
+import { loadCandidatePackagesForBill } from "@/lib/packageCatalog";
 import {
   applyOverridesToBill,
   statusOverridesFrom,
@@ -119,7 +119,11 @@ export default function NegotiationBriefPage({
       // 1. Check built-in sample statements first (doc-1 .. doc-5)
       const sampleBill = getSampleBillById(id);
       if (sampleBill) {
-        const catalog = await loadPackageCatalog(supabase);
+        const catalog = await loadCandidatePackagesForBill(supabase, {
+          codes: sampleBill.case_rate_codes_detected,
+          diagnosisText:
+            sampleBill.primary_diagnosis || sampleBill.diagnosis_or_procedure,
+        });
         if (cancelled) return;
         let sampleOverrides: AuditOverrides = {};
         let sampleDiscountType: StatutoryDiscountType =
@@ -205,7 +209,11 @@ export default function NegotiationBriefPage({
           loadedOcr?.eligibility_snapshot
       );
 
-      const catalog = await loadPackageCatalog(supabase);
+      const catalog = await loadCandidatePackagesForBill(supabase, {
+        codes: loadedOcr?.case_rate_codes_detected,
+        diagnosisText:
+          loadedOcr?.primary_diagnosis || loadedOcr?.diagnosis_or_procedure,
+      });
 
       if (cancelled) return;
 

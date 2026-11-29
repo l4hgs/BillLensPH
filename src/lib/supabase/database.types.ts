@@ -103,6 +103,7 @@ export type Database = {
           superseded_by: string | null;
           source_url: string | null;
           is_verified: boolean;
+          category?: "Surgical" | "Medical" | "Cardiovascular" | "Maternal" | "Renal" | "General";
         };
         Insert: {
           id?: string;
@@ -119,6 +120,7 @@ export type Database = {
           superseded_by?: string | null;
           source_url?: string | null;
           is_verified?: boolean;
+          category?: "Surgical" | "Medical" | "Cardiovascular" | "Maternal" | "Renal" | "General";
         };
         Update: {
           id?: string;
@@ -135,6 +137,7 @@ export type Database = {
           superseded_by?: string | null;
           source_url?: string | null;
           is_verified?: boolean;
+          category?: "Surgical" | "Medical" | "Cardiovascular" | "Maternal" | "Renal" | "General";
         };
         Relationships: [];
       };

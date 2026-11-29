@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import {
-  loadPackageCatalog,
+  loadCandidatePackagesForBill,
   selectActivePackagesForDate,
 } from "@/lib/packageCatalog";
 import {
   compilePhilHealthCircularWithGemini,
   computeCircularDiff,
 } from "@/lib/circularCompiler";
+import { checkRateLimit, rateLimitResponse } from "@/lib/rateLimit";
 
 export const maxDuration = 60;
 const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -40,6 +41,14 @@ export async function POST(req: NextRequest) {
         },
         { status: 403 }
       );
+    }
+
+    const rateCheck = checkRateLimit(`rates-compile:${user.id}`, {
+      limit: 10,
+      windowMs: 10 * 60 * 1000,
+    });
+    if (!rateCheck.allowed) {
+      return rateLimitResponse(rateCheck.retryAfterSeconds);
     }
 
     const contentType = req.headers.get("content-type") || "";
@@ -108,19 +117,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const catalog = await loadPackageCatalog(supabase);
+    const compiled = await compilePhilHealthCircularWithGemini({
+      rawText,
+      pdfBase64,
+      mimeType,
+    });
+
+    const compiledCodes = compiled.packages
+      .map((p) => p.case_code)
+      .filter(Boolean);
+    const catalog =
+      compiledCodes.length > 0
+        ? await loadCandidatePackagesForBill(supabase, {
+            codes: compiledCodes,
+            limit: 500,
+          })
+        : { packages: [], error: null };
     const activePackages = catalog.error
       ? []
       : selectActivePackagesForDate(
           catalog.packages,
           new Date().toISOString().slice(0, 10)
         );
-
-    const compiled = await compilePhilHealthCircularWithGemini({
-      rawText,
-      pdfBase64,
-      mimeType,
-    });
 
     const diff = computeCircularDiff(compiled.packages, activePackages);
 

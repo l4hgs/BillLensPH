@@ -196,6 +196,210 @@ function ScrollReveal({
   );
 }
 
+/**
+ * Scroll-reactive parallax vector backdrop for the editorial storytelling band.
+ * Drives a single CSS custom property (`--scroll-p` in [-1, 1]) via rAF directly
+ * on the wrapper element so all SVG layers animate on the GPU with zero React
+ * re-renders and honor `prefers-reduced-motion`.
+ */
+function ScrollVectorBackdrop({ children }: { children: React.ReactNode }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof window === "undefined") return;
+
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (reducedMotion.matches) {
+      el.style.setProperty("--scroll-p", "0");
+      return;
+    }
+
+    let rafId = 0;
+
+    const updateProgress = () => {
+      rafId = 0;
+      const rect = el.getBoundingClientRect();
+      const vh = window.innerHeight || 1;
+      const totalTravel = rect.height + vh;
+      // Normalized progress from -1 (entering bottom) to +1 (leaving top)
+      const raw = (vh - rect.top) / totalTravel;
+      const clamped = Math.max(0, Math.min(1, raw));
+      const centered = clamped * 2 - 1;
+      el.style.setProperty("--scroll-p", centered.toFixed(4));
+    };
+
+    const scheduleUpdate = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(updateProgress);
+      }
+    };
+
+    updateProgress();
+    window.addEventListener("scroll", scheduleUpdate, { passive: true });
+    window.addEventListener("resize", scheduleUpdate, { passive: true });
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("scroll", scheduleUpdate);
+      window.removeEventListener("resize", scheduleUpdate);
+    };
+  }, []);
+
+  return (
+    <div
+      ref={containerRef}
+      style={{ "--scroll-p": "0" } as React.CSSProperties}
+      className="relative overflow-x-clip"
+    >
+      {/* Vector Parallax Layer (GPU-accelerated transforms, non-interactive) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none select-none absolute inset-0 z-0 overflow-hidden"
+      >
+        {/* 1. Top-Left: Concentric Optical Lens Rings (BillLens motif) */}
+        <svg
+          viewBox="0 0 360 360"
+          fill="none"
+          className="absolute -left-24 top-8 w-64 sm:w-80 lg:w-96 text-[#2563EB] opacity-[0.11] will-change-transform"
+          style={{
+            transform:
+              "translate3d(calc(var(--scroll-p) * 18px), calc(var(--scroll-p) * -75px), 0) rotate(calc(var(--scroll-p) * 28deg))",
+          }}
+        >
+          <circle cx="180" cy="180" r="158" stroke="currentColor" strokeWidth="1.25" />
+          <circle
+            cx="180"
+            cy="180"
+            r="118"
+            stroke="currentColor"
+            strokeWidth="1.25"
+            strokeDasharray="6 8"
+          />
+          <circle cx="180" cy="180" r="74" stroke="currentColor" strokeWidth="1" />
+          <path
+            d="M180 12V38M180 322V348M12 180H38M322 180H348"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+        </svg>
+
+        {/* 2. Top-Right: Precision Medical Cross & Framing Grid */}
+        <svg
+          viewBox="0 0 280 280"
+          fill="none"
+          className="absolute -right-14 top-24 w-48 sm:w-64 lg:w-72 text-[#2563EB] opacity-[0.10] will-change-transform"
+          style={{
+            transform:
+              "translate3d(calc(var(--scroll-p) * -22px), calc(var(--scroll-p) * 65px), 0) rotate(calc(var(--scroll-p) * -22deg))",
+          }}
+        >
+          <rect
+            x="116"
+            y="36"
+            width="48"
+            height="208"
+            rx="12"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <rect
+            x="36"
+            y="116"
+            width="208"
+            height="48"
+            rx="12"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <circle cx="140" cy="140" r="126" stroke="#64748B" strokeWidth="1" strokeDasharray="3 9" />
+        </svg>
+
+        {/* 3. Mid-Left: Sweeping Calibration Arc (behind "Three steps to financial clarity") */}
+        <svg
+          viewBox="0 0 320 320"
+          fill="none"
+          className="absolute -left-20 top-[42%] w-56 sm:w-72 lg:w-80 text-[#0EA5E9] opacity-[0.12] will-change-transform"
+          style={{
+            transform:
+              "translate3d(calc(var(--scroll-p) * 32px), calc(var(--scroll-p) * -55px), 0) rotate(calc(var(--scroll-p) * 18deg))",
+          }}
+        >
+          <path
+            d="M40 260C40 138.497 138.497 40 260 40"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+          <path
+            d="M84 260C84 162.798 162.798 84 260 84"
+            stroke="#2563EB"
+            strokeWidth="1.25"
+            strokeDasharray="5 7"
+          />
+          <circle cx="260" cy="40" r="5" fill="currentColor" />
+          <circle cx="40" cy="260" r="4" stroke="currentColor" strokeWidth="1.5" />
+          <circle cx="160" cy="160" r="3" fill="#2563EB" />
+        </svg>
+
+        {/* 4. Mid-Right: Nested Wireframe Audit Prism */}
+        <svg
+          viewBox="0 0 260 260"
+          fill="none"
+          className="absolute -right-12 top-[48%] w-44 sm:w-60 lg:w-68 text-[#10B981] opacity-[0.12] will-change-transform"
+          style={{
+            transform:
+              "translate3d(calc(var(--scroll-p) * -26px), calc(var(--scroll-p) * -90px), 0) rotate(calc(var(--scroll-p) * -35deg))",
+          }}
+        >
+          <polygon
+            points="130,16 244,130 130,244 16,130"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <polygon
+            points="130,54 206,130 130,206 54,130"
+            stroke="#2563EB"
+            strokeWidth="1.25"
+            strokeDasharray="4 6"
+          />
+          <line x1="130" y1="16" x2="130" y2="244" stroke="currentColor" strokeWidth="0.9" opacity="0.6" />
+          <line x1="16" y1="130" x2="244" y2="130" stroke="currentColor" strokeWidth="0.9" opacity="0.6" />
+        </svg>
+
+        {/* 5. Bottom-Right: Geometric Protection Shield Outline */}
+        <svg
+          viewBox="0 0 300 320"
+          fill="none"
+          className="absolute -right-16 bottom-6 w-52 sm:w-72 text-[#2563EB] opacity-[0.10] will-change-transform"
+          style={{
+            transform:
+              "translate3d(calc(var(--scroll-p) * -18px), calc(var(--scroll-p) * 70px), 0) rotate(calc(var(--scroll-p) * 14deg))",
+          }}
+        >
+          <path
+            d="M150 22L262 66V154C262 224 214 274 150 298C86 274 38 224 38 154V66L150 22Z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <path
+            d="M150 56L230 88V152C230 204 195 242 150 260C105 242 70 204 70 152V88L150 56Z"
+            stroke="#10B981"
+            strokeWidth="1.25"
+            strokeDasharray="5 7"
+          />
+        </svg>
+      </div>
+
+      {/* Foreground Editorial Content */}
+      <div className="relative z-10 space-y-14 sm:space-y-24 lg:space-y-32">
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function HeroContent({ user, isZoomed = false }: { user: User | null; isZoomed?: boolean }) {
   return (
     <div className={`space-y-5 sm:space-y-8 w-full ${isZoomed ? "pointer-events-none select-none" : ""}`}>
@@ -259,7 +463,7 @@ function HeroContent({ user, isZoomed = false }: { user: User | null; isZoomed?:
         </div>
       ) : (
         <p className="text-xs text-slate-400 pt-1">
-          No credit card or registration required to audit your statement.
+          Free account required — sign in with Google or email to audit and save briefs.
         </p>
       )}
     </div>
@@ -835,6 +1039,10 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
       </section>
 
       {/* =========================================================================
+          SCROLL-REACTIVE VECTOR BACKDROP BAND: REALITY + PROCESS + STATUTES
+         ========================================================================= */}
+      <ScrollVectorBackdrop>
+      {/* =========================================================================
           THE REALITY: EDITORIAL SPLIT (CLEAN, NO BILL PILE)
          ========================================================================= */}
       <section className="border-t border-slate-300 pt-10 sm:pt-24 lg:pt-32 px-4 max-w-7xl mx-auto">
@@ -967,6 +1175,7 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
           ))}
         </div>
       </section>
+      </ScrollVectorBackdrop>
 
       {/* =========================================================================
           FAQ ACCORDION: MINIMALIST & SPACIOUS (ANCHORED BOTTOM LINE - ZERO LAYOUT SHIFT)

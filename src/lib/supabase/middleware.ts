@@ -6,6 +6,20 @@ import {
   repairSkewedCookieArray,
 } from "./clockSkewFetch";
 
+const PROTECTED_APP_PREFIXES = [
+  "/scanner",
+  "/audits",
+  "/rates",
+  "/chatbot",
+  "/copilot",
+];
+
+function isProtectedAppRoute(pathname: string): boolean {
+  return PROTECTED_APP_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+}
+
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({
     request,
@@ -19,11 +33,13 @@ export async function updateSession(request: NextRequest) {
     return supabaseResponse;
   }
 
+  const pathname = request.nextUrl.pathname;
+
   // Defensive OAuth PKCE fallback: if Supabase ever redirects to `/?code=...`
   // (e.g., Site URL fallback), forward to `/auth/callback` BEFORE `getUser()`
   // can run and wipe the PKCE `code_verifier` cookie.
   if (
-    request.nextUrl.pathname === "/" &&
+    pathname === "/" &&
     (request.nextUrl.searchParams.has("code") ||
       request.nextUrl.searchParams.has("error") ||
       request.nextUrl.searchParams.has("error_description"))
@@ -37,15 +53,27 @@ export async function updateSession(request: NextRequest) {
   // cookie is present alongside a fresh PKCE `code_verifier` cookie, a failed
   // `getUser()` triggers `_removeSession()` -> `removeAllPKCEVerifiers()`, which
   // wipes the PKCE verifier before the callback route handler can exchange `code`!
-  if (request.nextUrl.pathname.startsWith("/auth/callback")) {
+  if (pathname.startsWith("/auth/callback")) {
     return supabaseResponse;
   }
+
+  const requiresAuth = isProtectedAppRoute(pathname);
+  const redirectToAuth = () => {
+    const authUrl = request.nextUrl.clone();
+    const nextPath = `${pathname}${request.nextUrl.search || ""}`;
+    authUrl.pathname = "/auth";
+    authUrl.search = `?next=${encodeURIComponent(nextPath)}`;
+    return NextResponse.redirect(authUrl);
+  };
 
   const allRequestCookies = request.cookies.getAll();
   const hasAuthTokenCookie = allRequestCookies.some((c) =>
     /^sb-[a-z0-9]+-auth-token(?:\.\d+)?$/.test(c.name)
   );
   if (!hasAuthTokenCookie) {
+    if (requiresAuth) {
+      return redirectToAuth();
+    }
     return supabaseResponse;
   }
 
@@ -71,8 +99,14 @@ export async function updateSession(request: NextRequest) {
     },
   });
 
-  // Refresh the auth token if needed
-  await supabase.auth.getUser();
+  // Refresh the auth token if needed and verify session on protected routes
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (requiresAuth && !user) {
+    return redirectToAuth();
+  }
 
   return supabaseResponse;
 }
