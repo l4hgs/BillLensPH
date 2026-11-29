@@ -60,7 +60,7 @@
 ## Screenshots
 
 <p align="center">
-  <strong>Interactive Landing Hero &amp; Convex Magnifying Lens</strong><br />
+  <strong>Interactive Landing Hero</strong><br />
   <img src="public/screenshots/landing.png" alt="BillLens PH Landing Page Hero" width="100%" />
 </p>
 
@@ -81,6 +81,38 @@
     </td>
   </tr>
 </table>
+
+---
+
+## Screenshots
+
+<p align="center">
+  <strong>Interactive Landing Hero &amp; Convex Magnifying Lens</strong><br />
+  <img src="public/screenshots/landing.jpg" alt="BillLens PH Landing Page Hero" width="100%" />
+</p>
+
+<p align="center">
+  <strong>Audit Studio — Side-by-Side Statement Viewer, Traffic-Light Triage &amp; Ask Billy Drawer</strong><br />
+  <img src="public/screenshots/audit-studio.jpg" alt="BillLens PH Audit Studio" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Audited Hospital Statements &amp; Protection Total</strong><br /><br />
+      <img src="public/screenshots/audits-list.jpg" alt="BillLens PH Audited Hospital Statements" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>PhilHealth Case Rates Directory (8,900+ Verified)</strong><br /><br />
+      <img src="public/screenshots/rates-directory.jpg" alt="BillLens PH PhilHealth Case Rates Directory" width="100%" />
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <strong>Billy AI Billing Navigator — Context-Aware Hospital &amp; Subsidy Copilot</strong><br />
+  <img src="public/screenshots/billy-chatbot.jpg" alt="BillLens PH Billy AI Billing Navigator" width="100%" />
+</p>
 
 ---
 
