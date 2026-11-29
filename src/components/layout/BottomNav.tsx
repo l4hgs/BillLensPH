@@ -11,8 +11,6 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
-import { useScanBackground } from "@/components/providers/ScanBackgroundProvider";
-import { useChatbotBackground } from "@/components/providers/ChatbotBackgroundProvider";
 
 export function BottomNav() {
   const pathname = usePathname();
@@ -37,10 +35,6 @@ export function BottomNav() {
       subscription.unsubscribe();
     };
   }, [pathname]);
-
-  const { isBusy: isScanning } = useScanBackground();
-  const { isStreaming: isChatStreaming, hasUnreadMessage } =
-    useChatbotBackground();
 
   // Hide mobile app tab bar when signed out, on landing page, or on auth pages
   if (!isSignedIn || pathname === "/" || pathname.startsWith("/auth")) {
@@ -81,9 +75,6 @@ export function BottomNav() {
             link.href === "/"
               ? pathname === "/"
               : pathname.startsWith(link.href);
-          const isScanningTab = link.href === "/scanner" && isScanning;
-          const isChatActive =
-            link.href === "/chatbot" && (isChatStreaming || hasUnreadMessage);
 
           return (
             <Link
@@ -117,35 +108,10 @@ export function BottomNav() {
                     )}
                   />
                 )}
-                {isScanningTab && (
-                  <span className="sm:hidden absolute -top-0.5 -right-1 flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-400" />
-                  </span>
-                )}
-                {isChatActive && (
-                  <span className="sm:hidden absolute -top-0.5 -right-1 flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
-                  </span>
-                )}
               </div>
 
               <span className="sm:hidden tracking-tight">{link.shortLabel}</span>
               <span className="hidden sm:inline">{link.label}</span>
-
-              {isScanningTab && (
-                <span className="hidden sm:flex relative h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-400" />
-                </span>
-              )}
-              {isChatActive && (
-                <span className="hidden sm:flex relative h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
-                </span>
-              )}
             </Link>
           );
         })}

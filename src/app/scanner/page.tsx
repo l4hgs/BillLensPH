@@ -411,18 +411,44 @@ export default function ScannerPage() {
 
       {/* Error Alert Banner */}
       {effectiveErrorMessage && (
-        <div className="animate-fade-slide-in p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm flex items-start justify-between gap-3 transition-opacity duration-150">
+        <div
+          role="alert"
+          className="animate-fade-slide-in p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm flex items-start justify-between gap-3 transition-opacity duration-150"
+        >
           <div className="flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
             <div>
-              <p className="font-bold text-rose-900">Scan / OCR Notice</p>
-              <p className="text-rose-700 mt-0.5">{effectiveErrorMessage}</p>
-              <div className="flex flex-wrap items-center gap-3 mt-2">
+              <p className="font-bold text-rose-900">
+                {effectiveErrorMessage.toLowerCase().includes("hospital bill") ||
+                effectiveErrorMessage.toLowerCase().includes("no itemized hospital")
+                  ? "Not a Hospital Statement"
+                  : "Scan / OCR Notice"}
+              </p>
+              <p className="text-rose-700 mt-0.5 leading-relaxed">
+                {effectiveErrorMessage}
+              </p>
+              <div className="flex flex-wrap items-center gap-2.5 mt-2.5">
+                {!isBusy && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMessage(null);
+                      setStagedAuditId(null);
+                      setPages([]);
+                      setStage("idle");
+                      resetScanJob();
+                      fileInputRef.current?.click();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-rose-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-rose-800 cursor-pointer"
+                  >
+                    <span>Upload Hospital Bill</span>
+                  </button>
+                )}
                 {pages.length > 0 && !isBusy && (
                   <button
                     type="button"
                     onClick={handleRetryScan}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-rose-700 px-3 py-1 text-xs font-bold text-white hover:bg-rose-800 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-rose-300 bg-white px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100/60 cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>Retry Scan</span>

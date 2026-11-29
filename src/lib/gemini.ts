@@ -96,7 +96,12 @@ const SYSTEM_PROMPT = `
 You are the BillLens PH Medical Billing Vision Engine, specialized in parsing Philippine Hospital Itemized Statements of Account (ISAs), Statements of Account (SOAs), and PhilHealth Claim Forms (CF2/CF3).
 
 TASK:
-Examine the uploaded bill/statement image and extract all structured billing data into valid JSON matching the exact schema specified below.
+1. FIRST classify whether the uploaded image/PDF is a genuine hospital or clinic Statement of Account (SOA), itemized inpatient/outpatient medical bill, or official hospital billing summary containing healthcare provider details and medical/hospital charges.
+   - Set \`"is_hospital_bill": true\` ONLY if the document is a hospital/clinic medical bill or Statement of Account.
+   - Set \`"is_hospital_bill": false\` for selfies, portraits, landscapes, random objects, non-medical receipts (groceries, restaurants, retail, utilities), memes, chat screenshots, ID cards alone, or blank/unreadable images.
+   - Set \`"detected_document_type"\` to a concise label of what was actually detected (e.g. \`"Hospital Statement of Account"\`, \`"Non-medical photo"\`, \`"Restaurant receipt"\`, \`"Unreadable image"\`).
+   - When \`"is_hospital_bill": false\`, set \`"rejection_reason"\` to a concise plain-English explanation, set \`"line_items": []\`, and set \`"gross_total": 0\`. When \`true\`, set \`"rejection_reason": null\`.
+2. If \`is_hospital_bill\` is \`true\`, extract all structured billing data into valid JSON matching the exact schema specified below.
 
 PHILIPPINE BILLING CONVENTIONS TO DETECT:
 1. Hospital Header & Dates: Institution name (e.g., St. Luke's, The Medical City, Makati Medical Center, PGH, Chong Hua, provincial DOH hospitals), patient name, statement/SOA number, and PRIORITIZE extracting \`admission_date\` (YYYY-MM-DD) alongside \`discharge_date\` (YYYY-MM-DD) because PhilHealth circular rates depend on the exact date of admission.
@@ -140,6 +145,9 @@ PHILIPPINE BILLING CONVENTIONS TO DETECT:
 REQUIRED JSON OUTPUT FORMAT:
 Respond with ONLY valid JSON (no markdown formatting, no code fences, just the raw JSON object):
 {
+  "is_hospital_bill": boolean,
+  "detected_document_type": "String (e.g. 'Hospital Statement of Account', 'Non-medical photo', 'Restaurant receipt', 'Unreadable image')",
+  "rejection_reason": "String or null",
   "hospital_name": "String",
   "facility_ownership": "government" | "private",
   "patient_name": "String or null",
@@ -595,7 +603,14 @@ export function mergeExtractedBills(
         grossTotal - philhealthTotal - seniorDiscountTotal - cashPaymentsTotal
       );
 
+  const anyHospitalBill = pages.some((p) => p.is_hospital_bill !== false);
+  const firstDocType = pages.find((p) => p.detected_document_type)?.detected_document_type;
+  const firstRejectionReason = pages.find((p) => p.rejection_reason)?.rejection_reason ?? null;
+
   return {
+    is_hospital_bill: anyHospitalBill,
+    ...(firstDocType ? { detected_document_type: firstDocType } : {}),
+    rejection_reason: anyHospitalBill ? null : firstRejectionReason,
     hospital_name: hospitalName,
     facility_ownership:
       facilityOwnership ??
@@ -753,7 +768,24 @@ export function sanitizeExtractedBill(
   const resolvedOwnership: FacilityOwnership =
     explicitOwnership ?? inferFacilityOwnershipFromHospitalName(hospitalName);
 
+  const isHospitalBill =
+    typeof data.is_hospital_bill === "boolean" ? data.is_hospital_bill : true;
+  const detectedDocumentType =
+    typeof data.detected_document_type === "string" &&
+    data.detected_document_type.trim()
+      ? data.detected_document_type.trim()
+      : undefined;
+  const rejectionReason =
+    typeof data.rejection_reason === "string" && data.rejection_reason.trim()
+      ? data.rejection_reason.trim()
+      : null;
+
   return {
+    is_hospital_bill: isHospitalBill,
+    ...(detectedDocumentType
+      ? { detected_document_type: detectedDocumentType }
+      : {}),
+    rejection_reason: isHospitalBill ? null : rejectionReason,
     hospital_name: hospitalName,
     facility_ownership: resolvedOwnership,
     patient_name: data.patient_name

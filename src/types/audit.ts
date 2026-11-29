@@ -216,6 +216,12 @@ export interface ExtractedBillData {
   eligibility_snapshot?: EligibilitySnapshot;
   /** Inferred or user-selected hospital ownership ('government' | 'private'). */
   facility_ownership?: FacilityOwnership;
+  /** Document classification gate: true only if the uploaded file is a hospital/clinic SOA or itemized medical bill. */
+  is_hospital_bill?: boolean;
+  /** Concise label of what document/image was detected by Vision OCR (e.g., 'Hospital Statement of Account', 'Non-medical photo'). */
+  detected_document_type?: string;
+  /** Plain-English explanation when `is_hospital_bill` is false. */
+  rejection_reason?: string | null;
 }
 
 export interface AuditFlag {

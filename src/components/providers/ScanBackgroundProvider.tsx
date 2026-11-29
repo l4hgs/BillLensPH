@@ -165,13 +165,14 @@ export function ScanBackgroundProvider({
     if (typeof document === "undefined") return;
 
     if (isBusy) {
-      document.title = `(⚡ ${scanState.progress}% Auditing) BillLens PH`;
+      document.title = `(${scanState.progress}% Auditing) BillLens PH`;
     } else if (scanState.stage === "completed" && scanState.auditId) {
-      document.title = "✓ Audit Ready! - BillLens PH";
+      document.title = "Audit Ready - BillLens PH";
     } else {
       if (
-        document.title.startsWith("(⚡") ||
-        document.title.startsWith("✓ Audit Ready")
+        document.title.endsWith("Auditing) BillLens PH") ||
+        document.title.includes("% Auditing)") ||
+        document.title.startsWith("Audit Ready")
       ) {
         document.title =
           "BillLens PH - Hospital Statement Auditor & PhilHealth Assistant";
@@ -461,7 +462,20 @@ export function ScanBackgroundProvider({
 
         const data = await res.json();
         if (!res.ok || !data.success) {
-          throw new Error(data.error || "OCR extraction & audit failed.");
+          const friendlyError =
+            typeof data.message === "string" && data.message.trim()
+              ? data.message.trim()
+              : typeof data.error === "string" && data.error.trim()
+                ? data.error.trim()
+                : "OCR extraction & audit failed.";
+          if (res.status === 422 || data.error === "NOT_A_HOSPITAL_BILL") {
+            setScanState((prev) => ({
+              ...prev,
+              auditId: null,
+              completedResult: null,
+            }));
+          }
+          throw new Error(friendlyError);
         }
 
         const resolvedId: string =

@@ -1,3 +1,5 @@
+import type { ExtractedBillData } from "@/types/audit";
+
 export const ALLOWED_OCR_MIME_TYPES = new Set([
   "image/jpeg",
   "image/jpg",
@@ -89,4 +91,61 @@ export function validateUploadedPayload(
     valid: true,
     mimeType: mimeType === "image/jpg" ? "image/jpeg" : mimeType,
   };
+}
+
+export type HospitalBillValidationResult =
+  | { valid: true }
+  | {
+      valid: false;
+      error: "NOT_A_HOSPITAL_BILL";
+      detectedDocumentType: string;
+      message: string;
+    };
+
+/**
+ * Deterministic server-side guard verifying that Gemini Vision extracted an
+ * actual hospital/clinic Statement of Account with billable data before
+ * persisting any audit record.
+ */
+export function validateExtractedHospitalBill(
+  extracted: Pick<
+    ExtractedBillData,
+    | "is_hospital_bill"
+    | "detected_document_type"
+    | "rejection_reason"
+    | "line_items"
+    | "gross_total"
+  >
+): HospitalBillValidationResult {
+  const lineItems = Array.isArray(extracted.line_items)
+    ? extracted.line_items
+    : [];
+  const grossTotal = Number(extracted.gross_total) || 0;
+  const detectedType =
+    extracted.detected_document_type?.trim() || "Non-medical or unreadable image";
+
+  if (extracted.is_hospital_bill === false) {
+    const detail = extracted.rejection_reason?.trim()
+      ? ` ${extracted.rejection_reason.trim()}`
+      : "";
+    return {
+      valid: false,
+      error: "NOT_A_HOSPITAL_BILL",
+      detectedDocumentType: detectedType,
+      message: `This upload looks like a "${detectedType}" rather than a hospital bill.${detail} Please upload a clear photo or PDF of a Philippine hospital Statement of Account (SOA) or itemized medical bill.`,
+    };
+  }
+
+  if (lineItems.length === 0 && grossTotal <= 0) {
+    return {
+      valid: false,
+      error: "NOT_A_HOSPITAL_BILL",
+      detectedDocumentType:
+        extracted.detected_document_type?.trim() || "Unreadable or empty document",
+      message:
+        "No itemized hospital charges or bill totals could be read from this upload. Please upload a clearer photo or PDF of your Philippine hospital Statement of Account (SOA) or itemized medical bill.",
+    };
+  }
+
+  return { valid: true };
 }

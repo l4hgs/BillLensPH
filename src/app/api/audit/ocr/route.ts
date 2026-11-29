@@ -14,6 +14,7 @@ import { ensureBillPackagesInCatalog } from "@/lib/caseRateDiscovery";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rateLimit";
 import {
   isOwnedStoragePath,
+  validateExtractedHospitalBill,
   validateUploadedPayload,
 } from "@/lib/uploadSecurity";
 import type { Json } from "@/lib/supabase/database.types";
@@ -304,6 +305,69 @@ export async function POST(req: NextRequest) {
 
     // 3. Run Gemini Flash Vision OCR across all pages and merge
     const extractedData = await extractMultiPageBillWithGemini(pageInputs);
+
+    // 3.0 Document Classification Gate: reject non-hospital/non-bill uploads
+    //     BEFORE running catalog queries or persisting any audit record, and
+    //     delete any staged Storage files + draft audit row (RA 10173).
+    const billValidation = validateExtractedHospitalBill(extractedData);
+    if (!billValidation.valid) {
+      const cleanupPaths = new Set<string>();
+      const rawMeta = existingRaw as {
+        files?: StagedFileRecord[];
+        storage_paths?: unknown[];
+      };
+      if (Array.isArray(rawMeta.files)) {
+        for (const f of rawMeta.files) {
+          if (f?.path && isOwnedStoragePath(f.path, user.id)) {
+            cleanupPaths.add(f.path.trim());
+          }
+        }
+      }
+      if (Array.isArray(rawMeta.storage_paths)) {
+        for (const p of rawMeta.storage_paths) {
+          if (typeof p === "string" && isOwnedStoragePath(p, user.id)) {
+            cleanupPaths.add(p.trim());
+          }
+        }
+      }
+
+      if (cleanupPaths.size > 0) {
+        try {
+          await supabase.storage
+            .from("bill-uploads")
+            .remove(Array.from(cleanupPaths));
+        } catch (cleanupErr) {
+          console.warn(
+            "Could not remove rejected non-bill storage files:",
+            cleanupErr
+          );
+        }
+      }
+
+      if (auditId) {
+        try {
+          await supabase
+            .from("audits")
+            .delete()
+            .eq("id", auditId)
+            .eq("user_id", user.id);
+        } catch (draftDeleteErr) {
+          console.warn(
+            "Could not delete rejected draft audit row:",
+            draftDeleteErr
+          );
+        }
+      }
+
+      return NextResponse.json(
+        {
+          error: billValidation.error,
+          message: billValidation.message,
+          detectedDocumentType: billValidation.detectedDocumentType,
+        },
+        { status: 422 }
+      );
+    }
 
     // 3a. Load targeted candidate packages for the extracted codes & diagnosis
     const catalog = await loadCandidatePackagesForBill(supabase, {

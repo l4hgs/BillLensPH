@@ -188,11 +188,11 @@ export function ChatbotBackgroundProvider({
     if (typeof document === "undefined") return;
 
     if (isStreaming) {
-      document.title = "💬 Billy is answering... - BillLens PH";
+      document.title = "Billy is answering... - BillLens PH";
     } else if (status === "ready" && messages.length > 0) {
       if (document.hidden) {
         queueMicrotask(() => setHasUnreadMessage(true));
-        document.title = "✓ Billy answered! - BillLens PH";
+        document.title = "Billy answered - BillLens PH";
       }
     }
   }, [isStreaming, status, messages.length]);
@@ -201,8 +201,8 @@ export function ChatbotBackgroundProvider({
     setHasUnreadMessage(false);
     if (typeof document !== "undefined") {
       if (
-        document.title.startsWith("💬") ||
-        document.title.startsWith("✓ Billy")
+        document.title.startsWith("Billy is answering") ||
+        document.title.startsWith("Billy answered")
       ) {
         document.title =
           "BillLens PH - Hospital Statement Auditor & PhilHealth Assistant";
