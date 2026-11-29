@@ -237,7 +237,11 @@ export function AuthClient({ initialUser = null }: { initialUser?: User | null }
         destination
       )}; path=/; max-age=600; SameSite=Lax`;
       document.cookie = `billlens_auth_mode=${authMode}; path=/; max-age=600; SameSite=Lax`;
-      const redirectTo = buildAuthCallbackUrl(destination);
+      // Keep the OAuth redirectTo URL free of `?next=...` query params so it always
+      // matches Supabase's exact Redirect URL allowlist without falling back to Site URL
+      // (which would lose the browser's PKCE code_verifier cookie). The destination is
+      // passed safely via the `billlens_auth_next` cookie read by `/auth/callback`.
+      const redirectTo = buildAuthCallbackUrl();
 
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
