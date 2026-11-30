@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import {
   Search,
@@ -13,8 +13,6 @@ import {
   Plus,
   Upload,
   X,
-  Sparkles,
-  Loader2,
   History,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -219,9 +217,6 @@ export default function RatesPage() {
   const [totalPages, setTotalPages] = useState(0);
   const [refreshTick, setRefreshTick] = useState(0);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
-  const [discovering, setDiscovering] = useState(false);
-  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
-  const attemptedQueriesRef = useRef<Set<string>>(new Set());
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   // Admin modal state
@@ -418,80 +413,6 @@ export default function RatesPage() {
     setExpandedKey((prev) => (prev === key ? null : key));
   };
 
-  const handleAiDiscover = useCallback(async (rawQuery: string) => {
-    const q = rawQuery.trim();
-    if (q.length < 2) return;
-    setDiscovering(true);
-    setDiscoveryError(null);
-
-    try {
-      const response = await fetch("/api/rates/discover", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q }),
-      });
-      const data = await response.json();
-      if (!response.ok || !Array.isArray(data.packages)) {
-        throw new Error(
-          data.error || `Could not resolve a PhilHealth Case Rate for "${q}".`
-        );
-      }
-
-      const discoveredMapped: PhilHealthPackage[] = (
-        data.packages as CatalogPackage[]
-      ).map(mapCatalogToView);
-
-      setPackages((prev) => {
-        const seen = new Set(prev.map((p) => `${p.code}::${p.effectiveFrom}`));
-        const next = [...prev];
-        let added = 0;
-        for (const pkg of discoveredMapped) {
-          const key = `${pkg.code}::${pkg.effectiveFrom}`;
-          if (!seen.has(key)) {
-            next.push(pkg);
-            seen.add(key);
-            added += 1;
-          }
-        }
-        if (added > 0) {
-          setTotalCount((c) => c + added);
-          setTotalPages((tp) => Math.max(1, tp));
-        }
-        return next.sort((a, b) => a.keyword.localeCompare(b.keyword));
-      });
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "Automatic AI case rate discovery failed.";
-      setDiscoveryError(msg);
-      toast.error(msg);
-    } finally {
-      setDiscovering(false);
-    }
-  }, [toast]);
-
-  // Automatically resolve unlisted medical conditions / RVS codes after 900ms when local filter returns 0
-  useEffect(() => {
-    const q = searchQuery.trim();
-    if (
-      loading ||
-      discovering ||
-      q.length < 3 ||
-      filtered.length > 0 ||
-      attemptedQueriesRef.current.has(q.toLowerCase())
-    ) {
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      attemptedQueriesRef.current.add(q.toLowerCase());
-      void handleAiDiscover(q);
-    }, 900);
-
-    return () => window.clearTimeout(timer);
-  }, [searchQuery, loading, discovering, filtered.length, handleAiDiscover]);
-
   const handleSingleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -664,7 +585,6 @@ export default function RatesPage() {
             type="search"
             value={searchQuery}
             onChange={(e) => {
-              setDiscoveryError(null);
               setSearchQuery(e.target.value);
               setPage(1);
             }}
@@ -683,46 +603,7 @@ export default function RatesPage() {
             </button>
           )}
         </div>
-
-        {searchQuery.trim().length >= 2 && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={discovering}
-            onClick={() => void handleAiDiscover(searchQuery)}
-            className="min-h-[44px] rounded-xl text-xs font-bold gap-1.5 shrink-0 px-4"
-          >
-            {discovering ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Resolving ACR...</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3.5 h-3.5 text-[#2563EB]" />
-                <span>AI Auto-Discover</span>
-              </>
-            )}
-          </Button>
-        )}
       </div>
-
-      {discoveryError && (
-        <div
-          role="alert"
-          className="border-l-2 border-amber-500 bg-amber-50/60 pl-3.5 pr-3 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-3"
-        >
-          <span>{discoveryError}</span>
-          <button
-            type="button"
-            onClick={() => setDiscoveryError(null)}
-            className="min-h-[44px] px-2 font-bold text-amber-800 hover:underline shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 rounded-md"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
 
       {/* Category Filter Tabs & Historical Toggle */}
       <div className="space-y-2.5">
@@ -831,45 +712,18 @@ export default function RatesPage() {
         ) : filtered.length === 0 ? (
           <div
             key={`empty-${selectedCategory}`}
-            className="animate-fade-slide-in motion-reduce:animate-none py-12 px-4 text-center text-xs text-slate-600 border-b border-slate-200/80 space-y-3"
+            className="animate-fade-slide-in motion-reduce:animate-none py-12 px-4 text-center text-xs text-slate-600 border-b border-slate-200/80 space-y-2.5"
           >
-            {discovering ? (
-              <>
-                <Loader2 className="w-6 h-6 text-[#2563EB] mx-auto animate-spin" />
-                <p className="font-bold text-slate-900">
-                  Auto-discovering PhilHealth ACR package for &ldquo;
-                  {searchQuery.trim()}&rdquo;...
-                </p>
-                <p className="text-slate-500 max-w-md mx-auto">
-                  Resolving official RVS/ICD-10 code, HCI/PF fee split, and
-                  mandatory bundled supplies.
-                </p>
-              </>
-            ) : (
-              <>
-                <AlertCircle className="w-6 h-6 text-slate-400 mx-auto" />
-                <p className="font-semibold text-slate-800">
-                  No local package found for &ldquo;{searchQuery.trim()}&rdquo;
-                </p>
-                <p className="text-slate-500 max-w-md mx-auto">
-                  Resolve the official PhilHealth All-Case-Rates package with AI
-                  or try a broader procedure keyword.
-                </p>
-                {searchQuery.trim().length >= 2 && (
-                  <div className="pt-1">
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => void handleAiDiscover(searchQuery)}
-                      className="min-h-[44px] rounded-full text-xs font-bold gap-1.5 px-5"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>Resolve &ldquo;{searchQuery.trim()}&rdquo; with AI</span>
-                    </Button>
-                  </div>
-                )}
-              </>
-            )}
+            <AlertCircle className="w-6 h-6 text-slate-400 mx-auto" />
+            <p className="font-semibold text-slate-800">
+              {searchQuery.trim()
+                ? `No matching PhilHealth package found for "${searchQuery.trim()}"`
+                : "No PhilHealth packages found in this category"}
+            </p>
+            <p className="text-slate-500 max-w-md mx-auto">
+              Try searching by RVS code (e.g. 51845), ICD-10 code (e.g. A01.0),
+              or a broader procedure or diagnosis keyword.
+            </p>
           </div>
         ) : (
           <ul

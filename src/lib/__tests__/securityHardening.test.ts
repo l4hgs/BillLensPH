@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { buildSystemPrompt } from "@/lib/chatbotPrompt";
-import { checkRateLimit, resetRateLimitStore } from "@/lib/rateLimit";
+import {
+  checkRateLimit,
+  clearRateLimitKey,
+  peekRateLimit,
+  recordRateLimitFailure,
+  resetRateLimitStore,
+} from "@/lib/rateLimit";
 import {
   isOwnedStoragePath,
   validateExtractedHospitalBill,
@@ -87,6 +93,36 @@ describe("Security Hardening Regression Suite", () => {
 
       // Recovers after window elapses
       expect(checkRateLimit("ocr:u1", opts, t0 + 61_000).allowed).toBe(true);
+    });
+
+    it("locks password sign-in after 5 failed attempts and clears on success", () => {
+      const t0 = 1_700_000_000_000;
+      const opts = { limit: 5, windowMs: 15 * 60_000 };
+      const key = "signin:email:patient@example.com";
+
+      expect(peekRateLimit(key, opts, t0).allowed).toBe(true);
+
+      // 4 failed attempts still allow retry with decrementing remaining count
+      for (let i = 1; i <= 4; i++) {
+        const res = recordRateLimitFailure(key, opts, t0 + i * 1_000);
+        expect(res.allowed).toBe(true);
+        expect(res.remaining).toBe(5 - i);
+      }
+
+      // 5th failed attempt triggers lockout
+      const fifth = recordRateLimitFailure(key, opts, t0 + 5_000);
+      expect(fifth.allowed).toBe(false);
+      expect(fifth.remaining).toBe(0);
+      expect(fifth.retryAfterSeconds).toBeGreaterThan(0);
+
+      // Subsequent peek confirms lockout before hitting auth provider
+      expect(peekRateLimit(key, opts, t0 + 6_000).allowed).toBe(false);
+
+      // Clearing key (on successful sign-in) restores full 5 attempts
+      clearRateLimitKey(key);
+      const afterClear = peekRateLimit(key, opts, t0 + 7_000);
+      expect(afterClear.allowed).toBe(true);
+      expect(afterClear.remaining).toBe(5);
     });
   });
 

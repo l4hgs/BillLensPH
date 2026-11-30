@@ -51,7 +51,7 @@
 
 ## Overview
 
-**BillLens PH** translates complex Philippine hospital Itemized Statements of Account (ISAs) and Statements of Account (SOAs) into transparent, line-by-line financial audits using a **Hybrid Neuro-Symbolic Architecture**—Google Gemini Vision handles perception while deterministic TypeScript rules handle every peso of math (verified by **61 automated Vitest tests**).
+**BillLens PH** translates complex Philippine hospital Itemized Statements of Account (ISAs) and Statements of Account (SOAs) into transparent, line-by-line financial audits using a **Hybrid Neuro-Symbolic Architecture**—Google Gemini Vision handles perception while deterministic TypeScript rules handle every peso of math (verified by **59 automated Vitest tests**).
 
 - **PhilHealth Case Rate Verification:** Cross-references procedures and diagnoses against **8,900+ verified official PhilHealth All-Case-Rates (ACR)** packages (Annex A ICD-10 + Annex B RVS), including **Circular 2024-0037** (+50% ACR) tariff updates, historical pre-2025 circular time travel, and explicit HCI/PF splits.
 - **Anti-Unbundling Enforcement:** Flags routine operating room supplies, basic packs, and standard medications that are prohibited from separate out-of-pocket billing when bundled into a claimed case rate.
@@ -102,7 +102,7 @@
 | **Audits**             | [`/audits`](https://billlens-ph-rccocantos.vercel.app/audits)   | Searchable, time-filtered list (`Today`, `This week`, `Older`, `All Documents`) of audited statements with total protection savings, thumbnails, and layout-matched skeletons.                 |
 | **Audit Studio**       | `/audits/[id]`                                                  | Split-screen statement viewer paired with 4-tier Traffic-Light categorization (`Fully Covered`, `Review-Worthy`, `Verify Items`, `Out-of-Pocket`), inline overrides, and **Ask Billy** drawer. |
 | **Negotiation Brief**  | `/audits/[id]/brief`                                            | Formal A4 portrait printable (`@media print`) dispute and Malasakit Center cover letter with signatory customization and plain-text copy.                                                      |
-| **PhilHealth Rates**   | [`/rates`](https://billlens-ph-rccocantos.vercel.app/rates)     | Server-side paginated directory of 8,900+ verified PhilHealth ACR packages with category tabs, expired pre-2025 rate toggle, AI discovery, and admin Circular Compiler.                        |
+| **PhilHealth Rates**   | [`/rates`](https://billlens-ph-rccocantos.vercel.app/rates)     | Server-side paginated directory of 8,900+ verified PhilHealth ACR packages with category tabs, expired pre-2025 rate toggle, and admin Circular Compiler.                        |
 | **AI Chatbot (Billy)** | [`/chatbot`](https://billlens-ph-rccocantos.vercel.app/chatbot) | Full-height (`dvh`-aware) conversational billing navigator responding in warm Taglish by default, with switchable General Billing Context, active audit grounding, and `sessionStorage` privacy. |
 | **Profile & Account**  | [`/auth`](https://billlens-ph-rccocantos.vercel.app/auth)       | Single-screen Sign In / Create Account view (Google OAuth & Email) and saved member defaults for contributor category, ward type, MDR/PIN, and facility level.                                 |
 
@@ -119,7 +119,7 @@ Detailed technical, security, setup, and Philippine healthcare reference guides 
 | [Frequently Asked Questions (Q&A)](./docs/qna.md) | Answers on Hybrid Neuro-Symbolic architecture, prompt-injection/upload defenses, and Senior/PWD/NBB billing rules. |
 | [Collaborator Environment & Setup Guide](./docs/setup.md) | Step-by-step local setup, Supabase migrations (`001`–`011`), Google OAuth config, and ACR bulk import commands. |
 | [8,900+ PhilHealth ACR Scale-Up Plan](./docs/acr-scale-plan.md) | Architecture for `pg_trgm` indexing, bulk CLI ingestion, server-side pagination, and targeted candidate querying. |
-| [Project Status](./docs/status.md) | Current deployment state, applied migrations, API route inventory, and automated verification ledger (`61` Vitest tests). |
+| [Project Status](./docs/status.md) | Current deployment state, applied migrations, API route inventory, and automated verification ledger (`59` Vitest tests). |
 
 ---
 
@@ -155,7 +155,6 @@ BillLensPH/
     │   │   ├── audit/[id]/route.ts         # Ownership-verified audit & Storage deletion endpoint
     │   │   ├── audit/chat/route.ts         # Taglish Billy streaming chat with <untrusted_bill_data> guards
     │   │   ├── rates/route.ts              # Server-side paginated ACR catalog API (GET/POST)
-    │   │   ├── rates/discover/route.ts     # AI case rate discovery endpoint
     │   │   ├── rates/compile/route.ts      # Admin Circular Compiler PDF diff endpoint
     │   │   └── rates/publish/route.ts      # Admin atomic circular version-chaining publisher
     │   ├── audits/
@@ -181,11 +180,10 @@ BillLensPH/
     │   └── ui/                             # button, badge, card, select-menu
     ├── lib/
     │   ├── supabase/                       # Browser, Server, Middleware clients & clockSkewFetch
-    │   ├── __tests__/                      # 8 Vitest suites (61 tests: audit math, security, ACR scale, Billy)
+    │   ├── __tests__/                      # 8 Vitest suites (59 tests: audit math, security, ACR scale, Billy)
     │   ├── auditEngine.ts                  # PhilHealth ACR matching, unbundling & Senior/PWD engine
     │   ├── auditOverrides.ts               # Non-destructive manual override diffing & recalculation
     │   ├── billingClassification.ts        # Billing line & two-tier VAT classification helpers
-    │   ├── caseRateDiscovery.ts            # AI case rate lookup helpers
     │   ├── chatbotPrompt.ts                # Billy Taglish system prompt & indirect prompt-injection guards
     │   ├── gemini.ts                       # Gemini Vision extraction, 422 validation & retry helpers
     │   ├── imageCompression.ts             # Client-side canvas downscaler (max 1600px, WebP/JPEG)

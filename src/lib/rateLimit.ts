@@ -13,7 +13,13 @@ export interface RateLimitResult {
   retryAfterSeconds: number;
 }
 
-const buckets = new Map<string, number[]>();
+const globalForRateLimit = globalThis as typeof globalThis & {
+  __billlensRateLimitBuckets?: Map<string, number[]>;
+};
+
+const buckets =
+  globalForRateLimit.__billlensRateLimitBuckets ??
+  (globalForRateLimit.__billlensRateLimitBuckets = new Map<string, number[]>());
 const MAX_BUCKETS = 5_000;
 
 /**
@@ -55,6 +61,75 @@ export function checkRateLimit(
     remaining: Math.max(0, options.limit - active.length),
     retryAfterSeconds: 0,
   };
+}
+
+export function peekRateLimit(
+  key: string,
+  options: RateLimitOptions,
+  nowMs: number = Date.now()
+): RateLimitResult {
+  const cutoff = nowMs - options.windowMs;
+  const existing = buckets.get(key) ?? [];
+  const active = existing.filter((ts) => ts > cutoff);
+
+  if (active.length === 0) {
+    buckets.delete(key);
+  } else {
+    buckets.set(key, active);
+  }
+
+  if (active.length >= options.limit) {
+    const oldest = active[0] ?? nowMs;
+    const retryAfterMs = Math.max(1_000, oldest + options.windowMs - nowMs);
+    return {
+      allowed: false,
+      remaining: 0,
+      retryAfterSeconds: Math.ceil(retryAfterMs / 1_000),
+    };
+  }
+
+  return {
+    allowed: true,
+    remaining: Math.max(0, options.limit - active.length),
+    retryAfterSeconds: 0,
+  };
+}
+
+export function recordRateLimitFailure(
+  key: string,
+  options: RateLimitOptions,
+  nowMs: number = Date.now()
+): RateLimitResult {
+  const cutoff = nowMs - options.windowMs;
+  const existing = buckets.get(key) ?? [];
+  const active = existing.filter((ts) => ts > cutoff);
+  active.push(nowMs);
+  buckets.set(key, active);
+
+  if (buckets.size > MAX_BUCKETS) {
+    const firstKey = buckets.keys().next().value;
+    if (firstKey) buckets.delete(firstKey);
+  }
+
+  if (active.length >= options.limit) {
+    const oldest = active[0] ?? nowMs;
+    const retryAfterMs = Math.max(1_000, oldest + options.windowMs - nowMs);
+    return {
+      allowed: false,
+      remaining: 0,
+      retryAfterSeconds: Math.ceil(retryAfterMs / 1_000),
+    };
+  }
+
+  return {
+    allowed: true,
+    remaining: Math.max(0, options.limit - active.length),
+    retryAfterSeconds: 0,
+  };
+}
+
+export function clearRateLimitKey(key: string): void {
+  buckets.delete(key);
 }
 
 export function resetRateLimitStore(): void {

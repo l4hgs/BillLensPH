@@ -91,7 +91,7 @@ This plan upgrades BillLens PH across four layers: **Postgres indexes & schema**
 - Replaces direct browser `loadPackageCatalog(supabase)` full-table load with debounced `fetch("/api/rates?...")` calls on search, category, `showHistorical`, or page changes.
 - Resets `page` to `1` whenever `searchQuery`, `selectedCategory`, or `showHistorical` changes.
 - Renders `RatesCatalogSkeleton` during page/filter fetches and adds a clean editorial pagination bar (`Previous` / `Page X of Y` / `Next`) at the bottom of the directory.
-- Keeps the existing `Show Superseded / Historical Rates` toggle pill, `Superseded by ...` badges, admin modals, and AI Auto-Discover fallback when a search returns `totalCount === 0`.
+- Keeps the existing `Show Superseded / Historical Rates` toggle pill, `Superseded by ...` badges, and admin modals.
 
 ---
 

@@ -648,7 +648,10 @@ export async function loadPaginatedPackageCatalog(
 ): Promise<PaginatedCatalogResult> {
   const from = (params.page - 1) * params.limit;
   const to = from + params.limit - 1;
-  const safeQ = sanitizePostgrestLike(params.q);
+  const safeQ = sanitizePostgrestLike(params.q).replace(
+    /^(?:RVS|ICD-?10|ICD)\s+(?=[A-Za-z0-9])/i,
+    ""
+  );
 
   const buildQuery = (applyCategoryFilter: boolean) => {
     let query = supabase

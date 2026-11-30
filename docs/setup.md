@@ -119,7 +119,7 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 | `npm run build` | Builds the production bundle |
 | `npm run start` | Runs the compiled production server |
 | `npm run lint` | Runs ESLint across the codebase |
-| `npm test` | Runs the full Vitest test suite (`61` tests across `8` files) |
+| `npm test` | Runs the full Vitest test suite (`59` tests across `8` files) |
 | `npx tsc --noEmit` | Runs full TypeScript type checking |
 | `npm run seed:packages` | Syncs the 18 baseline packages & aliases |
 | `npm run import:acr -- ...` | Bulk-imports PhilHealth ACR CSV/JSON annexes in 500-row batches |

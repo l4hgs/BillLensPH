@@ -14,6 +14,8 @@ import { cn } from "@/lib/utils";
 import {
   Mail,
   Lock,
+  Eye,
+  EyeOff,
   User as UserIcon,
   LogOut,
   Calendar,
@@ -21,40 +23,74 @@ import {
 import type { User } from "@supabase/supabase-js";
 import type { EligibilitySnapshot } from "@/types/audit";
 
-export function AuthClient({ initialUser = null }: { initialUser?: User | null }) {
+const LOCKOUT_STORAGE_KEY = "billlens_signin_lockouts";
+
+function readLockoutMap(): Record<string, number> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(LOCKOUT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const now = Date.now();
+    const clean: Record<string, number> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (typeof val === "number" && val > now) {
+        clean[key] = val;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeLockoutForEmail(email: string, lockedUntilMs: number | null) {
+  if (typeof window === "undefined") return;
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return;
+  try {
+    const map = readLockoutMap();
+    if (lockedUntilMs && lockedUntilMs > Date.now()) {
+      map[normalized] = lockedUntilMs;
+    } else {
+      delete map[normalized];
+    }
+    if (Object.keys(map).length === 0) {
+      window.localStorage.removeItem(LOCKOUT_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(LOCKOUT_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function AuthClient({
+  initialUser = null,
+  initialView = "signin",
+  initialError = null,
+}: {
+  initialUser?: User | null;
+  initialView?: "signin" | "signup" | "forgot" | "reset";
+  initialError?: string | null;
+}) {
   const router = useRouter();
   const toast = useToast();
-  const [isSignUp, setIsSignUp] = useState<boolean>(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      return params.get("mode") === "signup";
-    }
-    return false;
-  });
+  const [authView, setAuthView] = useState<
+    "signin" | "signup" | "forgot" | "reset"
+  >(initialView);
+  const isSignUp = authView === "signup";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [fullName, setFullName] = useState("");
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      const errParam = params.get("error");
-      const msgParam = params.get("message") || params.get("error_description");
-      if (errParam === "account_not_found") {
-        return (
-          msgParam ||
-          "No existing account was found for that Google email. Please use Create Account below to register first."
-        );
-      }
-      if (errParam || msgParam) {
-        return msgParam
-          ? `Authentication failed: ${msgParam}`
-          : `Authentication failed (${errParam}). Please check your Supabase API key and Redirect URLs.`;
-      }
-    }
-    return null;
-  });
+  const [lockedUntilMs, setLockedUntilMs] = useState<number | null>(null);
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
+  const [errorMessage, setErrorMessage] = useState<string | null>(initialError);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(initialUser);
   const [avatarError, setAvatarError] = useState(false);
@@ -109,8 +145,11 @@ export function AuthClient({ initialUser = null }: { initialUser?: User | null }
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       if (isMounted) {
+        if (event === "PASSWORD_RECOVERY") {
+          setAuthView("reset");
+        }
         const user = session?.user ?? null;
         setCurrentUser(user);
         void loadProfileDefaults(user);
@@ -122,6 +161,58 @@ export function AuthClient({ initialUser = null }: { initialUser?: User | null }
       subscription.unsubscribe();
     };
   }, [initialUser]);
+
+  const syncLockoutForEmail = (targetEmail: string) => {
+    const normalized = targetEmail.trim().toLowerCase();
+    const map = readLockoutMap();
+    const until = normalized ? (map[normalized] ?? null) : null;
+    if (until && until > Date.now()) {
+      setLockedUntilMs(until);
+      setLockoutSeconds(Math.max(1, Math.ceil((until - Date.now()) / 1000)));
+    } else {
+      setLockedUntilMs(null);
+      setLockoutSeconds(0);
+    }
+  };
+
+  // Hydrate persisted lockout on mount so refreshing never clears the active countdown
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      const map = readLockoutMap();
+      const entries = Object.entries(map).sort((a, b) => b[1] - a[1]);
+      if (entries.length > 0) {
+        const [lockedEmail, until] = entries[0];
+        if (until > Date.now()) {
+          setEmail((prev) => prev || lockedEmail);
+          setLockedUntilMs(until);
+          setLockoutSeconds(Math.max(1, Math.ceil((until - Date.now()) / 1000)));
+        }
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
+
+  // Drift-free 1-second countdown that cleanly resets lockout + error banner when expired
+  useEffect(() => {
+    if (!lockedUntilMs) return;
+
+    const timer = window.setInterval(() => {
+      const remaining = Math.ceil((lockedUntilMs - Date.now()) / 1000);
+      if (remaining <= 0) {
+        writeLockoutForEmail(email, null);
+        setLockedUntilMs(null);
+        setLockoutSeconds(0);
+        setErrorMessage((prev) =>
+          prev && prev.toLowerCase().includes("too many failed sign-in attempts")
+            ? null
+            : prev
+        );
+      } else {
+        setLockoutSeconds(remaining);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockedUntilMs, email]);
 
   const getRedirectDestination = () => {
     if (typeof window !== "undefined") {
@@ -201,23 +292,125 @@ export function AuthClient({ initialUser = null }: { initialUser?: User | null }
         );
         setLoading(false);
       } else {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email,
-          password,
+        const res = await fetch("/api/auth/signin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
         });
+        const payload = (await res.json().catch(() => ({}))) as {
+          success?: boolean;
+          error?: string;
+          locked?: boolean;
+          retryAfterSeconds?: number;
+        };
 
-        if (error) throw error;
-
-        if (data.session?.user) {
-          window.location.assign(getRedirectDestination());
+        if (!res.ok) {
+          if (
+            res.status === 429 &&
+            typeof payload.retryAfterSeconds === "number" &&
+            payload.retryAfterSeconds > 0
+          ) {
+            const until = Date.now() + payload.retryAfterSeconds * 1000;
+            writeLockoutForEmail(email, until);
+            setLockedUntilMs(until);
+            setLockoutSeconds(payload.retryAfterSeconds);
+          }
+          setErrorMessage(payload.error || "Invalid email or password.");
+          setLoading(false);
           return;
         }
-        setLoading(false);
+
+        writeLockoutForEmail(email, null);
+        setLockedUntilMs(null);
+        setLockoutSeconds(0);
+        window.location.assign(getRedirectDestination());
+        return;
       }
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : "Authentication error.";
       setErrorMessage(message);
+      setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setErrorMessage("Please enter your email address.");
+      return;
+    }
+
+    setLoading(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    try {
+      const supabase = createClient();
+      document.cookie = `billlens_auth_next=${encodeURIComponent(
+        "/auth?recovery=1"
+      )}; path=/; max-age=3600; SameSite=Lax`;
+      document.cookie = `billlens_auth_mode=recovery; path=/; max-age=3600; SameSite=Lax`;
+
+      const { error } = await supabase.auth.resetPasswordForEmail(
+        trimmedEmail,
+        {
+          redirectTo: buildAuthCallbackUrl(),
+        }
+      );
+
+      if (error) throw error;
+
+      setSuccessMessage(
+        "Password reset link sent! Check your email inbox (and spam folder) to set a new password."
+      );
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Could not send password reset email.";
+      setErrorMessage(message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (password.length < 6) {
+      setErrorMessage("Password must be at least 6 characters.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setErrorMessage("Passwords do not match.");
+      return;
+    }
+
+    setLoading(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.auth.updateUser({ password });
+      if (error) throw error;
+
+      if (currentUser?.email) {
+        writeLockoutForEmail(currentUser.email, null);
+      }
+      setLockedUntilMs(null);
+      setLockoutSeconds(0);
+      setPassword("");
+      setConfirmPassword("");
+      setAuthView("signin");
+      toast.success("Password updated successfully");
+      router.replace("/auth");
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Could not update password.";
+      setErrorMessage(message);
+    } finally {
       setLoading(false);
     }
   };
@@ -310,7 +503,8 @@ export function AuthClient({ initialUser = null }: { initialUser?: User | null }
   };
 
   // Authenticated Profile View: Full-Width, Non-Bento Editorial Layout
-  if (currentUser) {
+  // (Skip when user is completing a password recovery reset)
+  if (currentUser && authView !== "reset") {
     const displayName =
       currentUser.user_metadata?.full_name ||
       currentUser.user_metadata?.name ||
@@ -638,22 +832,49 @@ export function AuthClient({ initialUser = null }: { initialUser?: User | null }
         {/* Heading + Inline Mode Switch */}
         <div className="text-center space-y-1">
           <h1 className="text-lg sm:text-2xl font-extrabold tracking-tight text-[#0F172A]">
-            {isSignUp ? "Create your account" : "Welcome back"}
+            {authView === "reset"
+              ? "Set a new password"
+              : authView === "forgot"
+                ? "Reset your password"
+                : isSignUp
+                  ? "Create your account"
+                  : "Welcome back"}
           </h1>
 
           <p className="text-xs sm:text-sm text-slate-600">
-            {isSignUp ? "Already have an account? " : "First time here? "}
-            <button
-              type="button"
-              onClick={() => {
-                setIsSignUp((prev) => !prev);
-                setErrorMessage(null);
-                setSuccessMessage(null);
-              }}
-              className="font-semibold text-[#2563EB] hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-sm"
-            >
-              {isSignUp ? "Sign in" : "Create an account"}
-            </button>
+            {authView === "reset" ? (
+              "Enter a new password for your BillLens PH account."
+            ) : authView === "forgot" ? (
+              <>
+                Remembered your password?{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthView("signin");
+                    setErrorMessage(null);
+                    setSuccessMessage(null);
+                  }}
+                  className="font-semibold text-[#2563EB] hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-sm"
+                >
+                  Back to sign in
+                </button>
+              </>
+            ) : (
+              <>
+                {isSignUp ? "Already have an account? " : "First time here? "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthView(isSignUp ? "signin" : "signup");
+                    setErrorMessage(null);
+                    setSuccessMessage(null);
+                  }}
+                  className="font-semibold text-[#2563EB] hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-sm"
+                >
+                  {isSignUp ? "Sign in" : "Create an account"}
+                </button>
+              </>
+            )}
           </p>
         </div>
 
@@ -675,116 +896,263 @@ export function AuthClient({ initialUser = null }: { initialUser?: User | null }
           </div>
         )}
 
-        <form
-          key={isSignUp ? "signup" : "signin"}
-          onSubmit={handleEmailAuth}
-          className="animate-fade-slide-in space-y-2.5"
-        >
-          {isSignUp && (
+        {authView === "forgot" ? (
+          <form
+            key="forgot"
+            onSubmit={handleForgotPassword}
+            className="animate-fade-slide-in space-y-2.5"
+          >
             <div className="relative">
-              <label htmlFor="auth-full-name" className="sr-only">
-                Full Name
+              <label htmlFor="auth-forgot-email" className="sr-only">
+                Email Address
               </label>
-              <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+              <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 sm:top-3.5" />
               <input
-                id="auth-full-name"
-                type="text"
+                id="auth-forgot-email"
+                type="email"
                 required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Full name (e.g. Juan Dela Cruz)"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="Your email address"
                 className="w-full h-10 sm:h-11 bg-white/55 focus:bg-white/85 border border-slate-200/80 rounded-2xl pl-10 pr-3.5 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] transition-all"
               />
             </div>
-          )}
 
-          <div className="relative">
-            <label htmlFor="auth-email" className="sr-only">
-              Email Address
-            </label>
-            <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 sm:top-3.5" />
-            <input
-              id="auth-email"
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="Your email address"
-              className="w-full h-10 sm:h-11 bg-white/55 focus:bg-white/85 border border-slate-200/80 rounded-2xl pl-10 pr-3.5 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] transition-all"
-            />
-          </div>
-
-          <div className="relative">
-            <label htmlFor="auth-password" className="sr-only">
-              Password
-            </label>
-            <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 sm:top-3.5" />
-            <input
-              id="auth-password"
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Password (min. 6 characters)"
-              minLength={6}
-              className="w-full h-10 sm:h-11 bg-white/55 focus:bg-white/85 border border-slate-200/80 rounded-2xl pl-10 pr-3.5 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] transition-all"
-            />
-          </div>
-
-          <Button
-            type="submit"
-            disabled={loading}
-            className="w-full h-10 sm:h-11 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold shadow-xs mt-1 text-xs sm:text-sm"
+            <Button
+              type="submit"
+              disabled={loading}
+              className="w-full h-10 sm:h-11 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold shadow-xs mt-1 text-xs sm:text-sm"
+            >
+              {loading ? "Sending..." : "Send Reset Link"}
+            </Button>
+          </form>
+        ) : authView === "reset" ? (
+          <form
+            key="reset"
+            onSubmit={handleUpdatePassword}
+            className="animate-fade-slide-in space-y-2.5"
           >
-            {loading ? (
-              <span>Processing...</span>
-            ) : isSignUp ? (
-              <span>Create Account</span>
-            ) : (
-              <span>Sign In</span>
-            )}
-          </Button>
-        </form>
+            <div className="relative">
+              <label htmlFor="auth-new-password" className="sr-only">
+                New Password
+              </label>
+              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 sm:top-3.5" />
+              <input
+                id="auth-new-password"
+                type={showPassword ? "text" : "password"}
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="New password (min. 6 characters)"
+                className="w-full h-10 sm:h-11 bg-white/55 focus:bg-white/85 border border-slate-200/80 rounded-2xl pl-10 pr-10 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] transition-all"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+              >
+                {showPassword ? (
+                  <EyeOff className="w-4 h-4" />
+                ) : (
+                  <Eye className="w-4 h-4" />
+                )}
+              </button>
+            </div>
 
-        <div className="flex items-center gap-3 py-0.5">
-          <div className="flex-1 border-t border-slate-300/60" />
-          <span className="text-[11px] font-medium text-slate-500">or</span>
-          <div className="flex-1 border-t border-slate-300/60" />
-        </div>
+            <div className="relative">
+              <label htmlFor="auth-confirm-password" className="sr-only">
+                Confirm New Password
+              </label>
+              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 sm:top-3.5" />
+              <input
+                id="auth-confirm-password"
+                type={showConfirmPassword ? "text" : "password"}
+                required
+                minLength={6}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Confirm new password"
+                className="w-full h-10 sm:h-11 bg-white/55 focus:bg-white/85 border border-slate-200/80 rounded-2xl pl-10 pr-10 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] transition-all"
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPassword((prev) => !prev)}
+                aria-label={
+                  showConfirmPassword
+                    ? "Hide confirm password"
+                    : "Show confirm password"
+                }
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+              >
+                {showConfirmPassword ? (
+                  <EyeOff className="w-4 h-4" />
+                ) : (
+                  <Eye className="w-4 h-4" />
+                )}
+              </button>
+            </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          onClick={handleGoogleSignIn}
-          disabled={oauthLoading}
-          className="w-full h-10 sm:h-11 border-slate-200/80 bg-white/60 hover:bg-white/85 text-slate-800 font-semibold rounded-full shadow-2xs text-xs sm:text-sm"
-        >
-          <svg className="w-4 h-4 mr-2" viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              fill="#4285F4"
-              d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-            />
-            <path
-              fill="#34A853"
-              d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-            />
-            <path
-              fill="#FBBC05"
-              d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-            />
-            <path
-              fill="#EA4335"
-              d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-            />
-          </svg>
-          <span>
-            {oauthLoading
-              ? "Connecting..."
-              : isSignUp
-                ? "Sign up with Google"
-                : "Sign in with Google"}
-          </span>
-        </Button>
+            <Button
+              type="submit"
+              disabled={loading}
+              className="w-full h-10 sm:h-11 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold shadow-xs mt-1 text-xs sm:text-sm"
+            >
+              {loading ? "Updating..." : "Update Password"}
+            </Button>
+          </form>
+        ) : (
+          <>
+            <form
+              key={isSignUp ? "signup" : "signin"}
+              onSubmit={handleEmailAuth}
+              className="animate-fade-slide-in space-y-2.5"
+            >
+              {isSignUp && (
+                <div className="relative">
+                  <label htmlFor="auth-full-name" className="sr-only">
+                    Full Name
+                  </label>
+                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                  <input
+                    id="auth-full-name"
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Full name (e.g. Juan Dela Cruz)"
+                    className="w-full h-10 sm:h-11 bg-white/55 focus:bg-white/85 border border-slate-200/80 rounded-2xl pl-10 pr-3.5 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] transition-all"
+                  />
+                </div>
+              )}
+
+              <div className="relative">
+                <label htmlFor="auth-email" className="sr-only">
+                  Email Address
+                </label>
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 sm:top-3.5" />
+                <input
+                  id="auth-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => {
+                    const nextEmail = e.target.value;
+                    setEmail(nextEmail);
+                    syncLockoutForEmail(nextEmail);
+                  }}
+                  placeholder="Your email address"
+                  className="w-full h-10 sm:h-11 bg-white/55 focus:bg-white/85 border border-slate-200/80 rounded-2xl pl-10 pr-3.5 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] transition-all"
+                />
+              </div>
+
+              <div className="relative">
+                <label htmlFor="auth-password" className="sr-only">
+                  Password
+                </label>
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 sm:top-3.5" />
+                <input
+                  id="auth-password"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Password (min. 6 characters)"
+                  minLength={6}
+                  className="w-full h-10 sm:h-11 bg-white/55 focus:bg-white/85 border border-slate-200/80 rounded-2xl pl-10 pr-10 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] transition-all"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+
+              {!isSignUp && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthView("forgot");
+                      setErrorMessage(null);
+                      setSuccessMessage(null);
+                    }}
+                    className="text-[11px] sm:text-xs font-semibold text-[#2563EB] hover:underline cursor-pointer py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-sm"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+              )}
+
+              <Button
+                type="submit"
+                disabled={loading || (!isSignUp && lockoutSeconds > 0)}
+                className="w-full h-10 sm:h-11 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold shadow-xs mt-1 text-xs sm:text-sm"
+              >
+                {loading ? (
+                  <span>Processing...</span>
+                ) : !isSignUp && lockoutSeconds > 0 ? (
+                  <span>
+                    Locked ({Math.floor(lockoutSeconds / 60)}:
+                    {String(lockoutSeconds % 60).padStart(2, "0")})
+                  </span>
+                ) : isSignUp ? (
+                  <span>Create Account</span>
+                ) : (
+                  <span>Sign In</span>
+                )}
+              </Button>
+            </form>
+
+            <div className="flex items-center gap-3 py-0.5">
+              <div className="flex-1 border-t border-slate-300/60" />
+              <span className="text-[11px] font-medium text-slate-500">or</span>
+              <div className="flex-1 border-t border-slate-300/60" />
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleGoogleSignIn}
+              disabled={oauthLoading}
+              className="w-full h-10 sm:h-11 border-slate-200/80 bg-white/60 hover:bg-white/85 text-slate-800 font-semibold rounded-full shadow-2xs text-xs sm:text-sm"
+            >
+              <svg className="w-4 h-4 mr-2" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+                />
+              </svg>
+              <span>
+                {oauthLoading
+                  ? "Connecting..."
+                  : isSignUp
+                    ? "Sign up with Google"
+                    : "Sign in with Google"}
+              </span>
+            </Button>
+          </>
+        )}
 
         <p className="text-[11px] text-center text-slate-500 leading-snug pt-1">
           Protected under Philippine Data Privacy Act of 2012 (RA 10173) with

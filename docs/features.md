@@ -30,7 +30,7 @@ High-resolution multi-page hospital photos can quickly burn vision tokens and st
 
 ## 2. Audit Workspace — Hybrid Neuro-Symbolic Engine & HCI vs. PF Splits
 
-Once extraction completes, users enter the **Audit Workspace**, powered by a **Hybrid Neuro-Symbolic Architecture**—Gemini handles perception, while deterministic TypeScript (`auditEngine.ts`) handles every peso of math, verified by **61 automated Vitest tests**.
+Once extraction completes, users enter the **Audit Workspace**, powered by a **Hybrid Neuro-Symbolic Architecture**—Gemini handles perception, while deterministic TypeScript (`auditEngine.ts`) handles every peso of math, verified by **59 automated Vitest tests**.
 
 Instead of stuffing all 8,900 PhilHealth packages into an LLM prompt—or hitting Supabase PostgREST's 1,000-row query cap—the backend extracts detected **ICD-10** or **RVS** codes and clinical keywords to run a targeted PostgreSQL lookup (`loadCandidatePackagesForBill`), pulling only matching packages and their scoped supply aliases.
 

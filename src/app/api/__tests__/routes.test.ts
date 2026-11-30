@@ -54,9 +54,6 @@ describe("API Route Auth, Role & Validation Gates", () => {
     const { POST: postOcr } = await import("@/app/api/audit/ocr/route");
     const { POST: postChat } = await import("@/app/api/audit/chat/route");
     const { POST: postRates } = await import("@/app/api/rates/route");
-    const { POST: postDiscover } = await import(
-      "@/app/api/rates/discover/route"
-    );
     const { DELETE: deleteAudit } = await import(
       "@/app/api/audit/[id]/route"
     );
@@ -70,9 +67,6 @@ describe("API Route Auth, Role & Validation Gates", () => {
     const ratesRes = await postRates(
       makePostRequest("http://localhost/api/rates", "{}")
     );
-    const discoverRes = await postDiscover(
-      makePostRequest("http://localhost/api/rates/discover", "{}")
-    );
     const deleteRes = await deleteAudit(
       new NextRequest("http://localhost/api/audit/audit-123", {
         method: "DELETE",
@@ -83,7 +77,6 @@ describe("API Route Auth, Role & Validation Gates", () => {
     expect(ocrRes.status).toBe(401);
     expect(chatRes.status).toBe(401);
     expect(ratesRes.status).toBe(401);
-    expect(discoverRes.status).toBe(401);
     expect(deleteRes.status).toBe(401);
   });
 
@@ -107,9 +100,6 @@ describe("API Route Auth, Role & Validation Gates", () => {
     const { POST: postOcr } = await import("@/app/api/audit/ocr/route");
     const { POST: postChat } = await import("@/app/api/audit/chat/route");
     const { POST: postRates } = await import("@/app/api/rates/route");
-    const { POST: postDiscover } = await import(
-      "@/app/api/rates/discover/route"
-    );
 
     const badJson = "{not-valid-json";
 
@@ -122,21 +112,14 @@ describe("API Route Auth, Role & Validation Gates", () => {
     const ratesRes = await postRates(
       makePostRequest("http://localhost/api/rates", badJson)
     );
-    const discoverRes = await postDiscover(
-      makePostRequest("http://localhost/api/rates/discover", badJson)
-    );
 
     expect(ocrRes.status).toBe(400);
     expect(chatRes.status).toBe(400);
     expect(ratesRes.status).toBe(400);
-    expect(discoverRes.status).toBe(400);
 
     expect(await ocrRes.json()).toEqual({ error: "Invalid JSON request body." });
     expect(await chatRes.json()).toEqual({ error: "Invalid JSON request body." });
     expect(await ratesRes.json()).toEqual({
-      error: "Invalid JSON request body.",
-    });
-    expect(await discoverRes.json()).toEqual({
       error: "Invalid JSON request body.",
     });
   });
@@ -180,9 +163,6 @@ describe("API Route Auth, Role & Validation Gates", () => {
     const { POST: postOcr } = await import("@/app/api/audit/ocr/route");
     const { POST: postChat } = await import("@/app/api/audit/chat/route");
     const { POST: postRates } = await import("@/app/api/rates/route");
-    const { POST: postDiscover } = await import(
-      "@/app/api/rates/discover/route"
-    );
     const { DELETE: deleteAudit } = await import(
       "@/app/api/audit/[id]/route"
     );
@@ -191,9 +171,6 @@ describe("API Route Auth, Role & Validation Gates", () => {
       postOcr(makePostRequest("http://localhost/api/audit/ocr", "{}")),
       postChat(makePostRequest("http://localhost/api/audit/chat", "{}")),
       postRates(makePostRequest("http://localhost/api/rates", "{}")),
-      postDiscover(
-        makePostRequest("http://localhost/api/rates/discover", "{}")
-      ),
       deleteAudit(
         new NextRequest("http://localhost/api/audit/audit-123", {
           method: "DELETE",

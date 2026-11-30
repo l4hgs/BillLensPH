@@ -10,7 +10,6 @@ import {
   runAuditEngine,
 } from "@/lib/auditEngine";
 import { loadCandidatePackagesForBill } from "@/lib/packageCatalog";
-import { ensureBillPackagesInCatalog } from "@/lib/caseRateDiscovery";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rateLimit";
 import {
   isOwnedStoragePath,
@@ -379,14 +378,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: catalog.error }, { status: 503 });
     }
 
-    // 3b. Auto-discover and cache missing PhilHealth Case Rate packages via Gemini
-    //     when the bill's diagnosis or RVS/ICD-10 code is not yet in the DB catalog
-    const { packages: effectivePackages } = await ensureBillPackagesInCatalog(
-      supabase,
-      extractedData,
-      catalog.packages
-    );
-
     // 4. Run Automated PhilHealth & Statutory Audit Engine
     const explicitType: StatutoryDiscountType | undefined =
       statutoryDiscountType !== undefined
@@ -420,7 +411,7 @@ export async function POST(req: NextRequest) {
       isSeniorOrPwdOverride:
         typeof isSeniorOrPwd === "boolean" ? isSeniorOrPwd : undefined,
       eligibilitySnapshot: resolvedEligibility,
-      referencePackages: effectivePackages,
+      referencePackages: catalog.packages,
       statutoryRule: catalog.statutoryRule,
       statutoryRules: catalog.statutoryRules,
     });

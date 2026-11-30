@@ -37,7 +37,7 @@ Quick reference for the AI architecture, database, security, and Philippine heal
 | **`pg_trgm` (Trigram GIN Index)** | A PostgreSQL search index that breaks medical names and codes into three-character chunks, allowing instant fuzzy search across thousands of PhilHealth packages even if a user makes a minor spelling typo. |
 | **Circular Version Chaining (Effective-Date Time Travel)** | Storing both active (**Circular 2024-0037**) and historical pre-2025 PhilHealth case rates with effective dates so older 2024 hospital bills are audited against the rules active when the patient was admitted. |
 | **Admin Circular Compiler** | An internal admin tool on the PhilHealth Rates page that parses new PhilHealth PDF circulars, previews price differences, and updates the live database atomically without needing a code redeploy. |
-| **Vitest Automated Test Suite** | An automated testing framework running **61 unit and security tests** to verify that discount math, anti-unbundling rules, and upload guards never break when code is updated. |
+| **Vitest Automated Test Suite** | An automated testing framework running **59 unit and security tests** to verify that discount math, anti-unbundling rules, and upload guards never break when code is updated. |
 
 ---
 

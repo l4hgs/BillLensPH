@@ -36,8 +36,9 @@ export function BottomNav() {
     };
   }, [pathname]);
 
-  // Hide mobile app tab bar when signed out, on landing page, or on auth pages
-  if (!isSignedIn || pathname === "/" || pathname.startsWith("/auth")) {
+  // Hide mobile app tab bar when signed out or on the public landing page
+  // (keep it visible on /auth when signed in, since /auth renders the Profile page)
+  if (!isSignedIn || pathname === "/") {
     return null;
   }
 

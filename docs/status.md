@@ -27,15 +27,15 @@ BillLens PH is a responsive, editorial-first web application for Filipino patien
 
 ## Tech Stack & Deployment Summary
 
-| Layer | Technologies & Configuration |
-| :--- | :--- |
-| **Production Hosting** | Live on Vercel (`https://billlens-ph-rccocantos.vercel.app`) |
-| **Languages** | TypeScript, SQL (PostgreSQL), JavaScript (CLI scripts), Python (`pdfplumber` Annex parser) |
-| **Frontend** | Next.js 16.4.6 (App Router, Turbopack), React 19.3.0, Tailwind CSS v4, Lucide React, Shadcn-style primitives |
-| **Backend & AI** | Next.js Route Handlers, Vercel AI SDK v7 (`ai`, `@ai-sdk/react`, `@ai-sdk/google`), Google Gemini REST API |
-| **Database & Auth** | Supabase (PostgreSQL + `pg_trgm`, Auth, private Storage, RLS) via `@supabase/ssr` cookie-backed PKCE for Google OAuth and email/password auth |
+| Layer                  | Technologies & Configuration                                                                                                                                                                                                                                                                          |
+| :--------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Production Hosting** | Live on Vercel (`https://billlens-ph-rccocantos.vercel.app`)                                                                                                                                                                                                                                          |
+| **Languages**          | TypeScript, SQL (PostgreSQL), JavaScript (CLI scripts), Python (`pdfplumber` Annex parser)                                                                                                                                                                                                            |
+| **Frontend**           | Next.js 16.4.6 (App Router, Turbopack), React 19.3.0, Tailwind CSS v4, Lucide React, Shadcn-style primitives                                                                                                                                                                                          |
+| **Backend & AI**       | Next.js Route Handlers, Vercel AI SDK v7 (`ai`, `@ai-sdk/react`, `@ai-sdk/google`), Google Gemini REST API                                                                                                                                                                                            |
+| **Database & Auth**    | Supabase (PostgreSQL + `pg_trgm`, Auth, private Storage, RLS) via `@supabase/ssr` cookie-backed PKCE for Google OAuth and email/password auth                                                                                                                                                         |
 | **Security & Privacy** | Global HTTP security headers (`CSP`, `HSTS`, `X-Frame-Options`, `nosniff`), per-user sliding-window rate limiting, magic-byte upload validation, Gemini `HTTP 422` non-bill classification gate, `<untrusted_bill_data>` prompt delimiters, RA 10173 `sessionStorage` chat isolation + sign-out purge |
-| **Verification** | Vitest v5.1.0 (**8 test files, 61 passing tests**), `tsc --noEmit` (0 errors), ESLint 9 (0 errors) |
+| **Verification**       | Vitest v5.1.0 (**8 test files, 61 passing tests**), `tsc --noEmit` (0 errors), ESLint 9 (0 errors)                                                                                                                                                                                                    |
 
 ---
 
@@ -51,7 +51,7 @@ BillLens PH is a responsive, editorial-first web application for Filipino patien
   - **`/audits`**: Saved audits list (`Today` · `This week` · `Older` · `All Documents` time filters), full **Audit Protection Total** aligned with Audit Studio `potentialSavings`, and Storage+DB delete support (`DELETE /api/audit/[id]`).
   - **`/audits/[id]`**: Interactive Audit Studio with sticky side-by-side bill viewer, natural-flow line items with compact expandable statutory basis (`AuditLineItemRow.tsx`), 4 traffic-light filters (`Fully Covered`, `Review-Worthy`, `Verify Items`, `Out-of-Pocket`), inline overrides, and smooth slide-over Billy Copilot drawer (`AuditCopilotDrawer.tsx`).
   - **`/audits/[id]/brief`**: Printable A4 Negotiation Brief ([`NegotiationBriefDocument.tsx`](../src/components/audit/NegotiationBriefDocument.tsx)) citing PhilHealth circulars, statutory discount reconciliation, entitled vs. credited PhilHealth KPI, and facility-aware financial assistance routing.
-  - **`/rates`**: Server-side paginated directory (`50/page`, debounced search, category tabs, `Include Expired Pre-2025 Rates` toggle sorting expired rows first, mobile-optimized layout, AI Auto-Discover, and admin Circular Compiler modal).
+  - **`/rates`**: Server-side paginated directory (`50/page`, debounced search, category tabs, `Include Expired Pre-2025 Rates` toggle sorting expired rows first, mobile-optimized layout, and admin Circular Compiler modal).
   - **`/chatbot` & `/copilot`**: Standalone Billy Copilot (defaulting to Taglish) with switchable **General Billing Context** / active audit picker and RA 10173 `sessionStorage` chat isolation.
   - **`/auth`**: Google OAuth and email/password authentication with strict Sign In vs. Create Account separation ([`auth/callback/route.ts`](../src/app/auth/callback/route.ts)).
 
@@ -60,6 +60,7 @@ BillLens PH is a responsive, editorial-first web application for Filipino patien
 ## Backend & Database Status (`001`–`011`)
 
 ### Applied Migrations
+
 1. [`001_initial_schema.sql`](../supabase/migrations/001_initial_schema.sql): Core `profiles`, `philhealth_packages`, and `audits` tables with RLS.
 2. [`002_storage_setup.sql`](../supabase/migrations/002_storage_setup.sql): Private `bill-uploads` Storage bucket (15 MB limit, MIME allowlist, `auth.uid()` folder RLS).
 3. [`003_package_item_aliases.sql`](../supabase/migrations/003_package_item_aliases.sql): `package_item_aliases` table for normalized bundled-supply matching.
@@ -73,16 +74,18 @@ BillLens PH is a responsive, editorial-first web application for Filipino patien
 11. [`011_acr_scale_indexes.sql`](../supabase/migrations/011_acr_scale_indexes.sql): Enables `pg_trgm`, adds `category` column with deterministic backfill, and adds GIN trigram (`procedure_keyword`) + composite B-tree (`case_code, effective_from DESC, effective_to`, `category, effective_to`) indexes for 10,000+ rows.
 
 ### Production Catalog State
+
 - **8,900 active verified** PhilHealth ACR rows (`PC-2024-0037` Annex A: 4,588 ICD-10 medical rates + Annex B: 4,303 RVS surgical rates + `PC-2024-0023` Hemodialysis).
 - **17 expired pre-2025 verified** historical rows (`PC-2013-0035`) preserved for admission-date time travel.
 - **0 unverified AI rows** (cleaned via `npm run cleanup:ai-rates -- --all`).
 
 ### API Route Handlers & Scale Architecture
-- `POST /api/audit/ocr` (rate-limited `10/10m`, MIME + magic-byte validation, `isOwnedStoragePath` check, `HTTP 422` non-hospital classification gate + Storage purge, `loadCandidatePackagesForBill`, duplicate-safe AI discovery).
+
+- `POST /api/audit/ocr` (rate-limited `10/10m`, MIME + magic-byte validation, `isOwnedStoragePath` check, `HTTP 422` non-hospital classification gate + Storage purge, `loadCandidatePackagesForBill`).
 - `DELETE /api/audit/[id]` (ownership-verified Storage + DB cleanup).
 - `POST /api/audit/chat` (rate-limited `30/10m`, 30-message / 4,000-char caps, `<untrusted_bill_data>` delimiters, `loadCandidatePackagesForBill`).
 - `GET/POST /api/rates` (auth-gated `GET` with server-side pagination + scoped aliases; admin-only `POST`).
-- `POST /api/rates/discover` (rate-limited `15/10m`), `POST /api/rates/compile` (admin-only, rate-limited `10/10m`, targeted candidate diffing), `POST /api/rates/publish` (admin-only atomic version chaining).
+- `POST /api/rates/compile` (admin-only, rate-limited `10/10m`, targeted candidate diffing), `POST /api/rates/publish` (admin-only atomic version chaining).
 
 ---
 

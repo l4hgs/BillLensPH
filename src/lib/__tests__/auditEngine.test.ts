@@ -21,10 +21,6 @@ import {
   selectStatutoryRuleForDate,
   toCatalogPackage,
 } from "@/lib/packageCatalog";
-import {
-  ensureBillPackagesInCatalog,
-  hasCatalogMatchForBill,
-} from "@/lib/caseRateDiscovery";
 import { buildPlainTextNegotiationBrief } from "@/components/audit/NegotiationBriefDocument";
 import type {
   CatalogPackage,
@@ -497,127 +493,6 @@ describe("Versioned packages & Multi-page OCR merge", () => {
     });
     expect(single.total_case_rate).toBe(26000);
     expect(single.aliases).toHaveLength(2);
-  });
-
-  it("auto-discovers and merges unlisted PhilHealth packages when a bill diagnosis is not yet in the catalog", async () => {
-    const bill: ExtractedBillData = {
-      hospital_name: "Philippine General Hospital",
-      primary_diagnosis: "Acute Pyelonephritis",
-      case_rate_codes_detected: ["N10"],
-      is_senior_or_pwd: false,
-      line_items: [
-        {
-          id: "item-1",
-          description: "Routine Urinalysis & CBC",
-          category: "Laboratory/Diagnostics",
-          quantity: 1,
-          unit_price: 950,
-          total_amount: 950,
-          balance: 950,
-        },
-        {
-          id: "item-2",
-          description: "Attending Physician Fee",
-          category: "Professional Fees",
-          quantity: 1,
-          unit_price: 5000,
-          total_amount: 5000,
-          philhealth_deducted: 3600,
-          balance: 1400,
-        },
-      ],
-      gross_total: 15950,
-      philhealth_total: 12000,
-      senior_pwd_discount_total: 0,
-      net_balance_due: 3950,
-    };
-
-    expect(hasCatalogMatchForBill(bill, CATALOG)).toBe(false);
-
-    const { packages, discovered } = await ensureBillPackagesInCatalog(
-      null,
-      bill,
-      CATALOG,
-      async () => [
-        normalizeSeedPackage({
-          case_code: "N10",
-          procedure_keyword: "Acute Pyelonephritis / Complicated UTI",
-          circular_id: "2024-0037",
-          effective_from: "2024-10-01",
-          hci_fee: 8400,
-          prof_fee: 3600,
-          total_case_rate: 12000,
-          inclusive_items: ["Routine urinalysis and CBC", "Standard IV fluids"],
-          aliases: ["urinalysis", "cbc", "iv cannula"],
-        }),
-      ]
-    );
-
-    expect(discovered).toHaveLength(1);
-    expect(discovered[0].code).toBe("N10");
-    expect(discovered[0].is_verified).toBe(false);
-    expect(hasCatalogMatchForBill(bill, packages)).toBe(true);
-
-    const result = runAuditEngine(bill, {
-      auditId: "fixture-autodiscover",
-      referencePackages: packages,
-    });
-
-    expect(result.detected_case_packages[0]?.code).toBe("N10");
-    expect(result.detected_case_packages[0]?.is_verified).toBe(false);
-    expect(result.line_items[0].status).toBe("review_worthy");
-    expect(result.disputed_overcharge_total).toBe(950);
-  });
-
-  it("skips AI-discovered rows when a verified official package already exists for that case_code", async () => {
-    const bill: ExtractedBillData = {
-      hospital_name: "Sample Medical Center",
-      primary_diagnosis: "Unrecognized clinical label without code",
-      case_rate_codes_detected: [],
-      line_items: [],
-      gross_total: 25000,
-      philhealth_total: 0,
-      senior_pwd_discount_total: 0,
-      net_balance_due: 25000,
-    };
-
-    const verifiedAppendectomy = toCatalogPackage({
-      case_code: "44950",
-      procedure_keyword: "Open Appendectomy",
-      circular_id: "2024-0037",
-      circular_number: "PC-2024-0037",
-      effective_from: "2025-01-01",
-      effective_to: null,
-      is_verified: true,
-      hci_fee: 28080,
-      prof_fee: 18720,
-      total_case_rate: 46800,
-      inclusive_items: ["Standard surgical drapes"],
-    });
-
-    const { packages, discovered } = await ensureBillPackagesInCatalog(
-      null,
-      bill,
-      [verifiedAppendectomy],
-      async () => [
-        normalizeSeedPackage({
-          case_code: "44950",
-          procedure_keyword: "Appendectomy (AI duplicate with older date)",
-          circular_id: "2024-0037",
-          effective_from: "2024-10-01",
-          hci_fee: 28080,
-          prof_fee: 18720,
-          total_case_rate: 46800,
-          inclusive_items: [],
-          aliases: [],
-        }),
-      ]
-    );
-
-    expect(discovered).toHaveLength(0);
-    expect(packages).toHaveLength(1);
-    expect(packages[0].is_verified).toBe(true);
-    expect(packages[0].effective_from).toBe("2025-01-01");
   });
 
   it("flags WRONG_DEDUCTION_SEQUENCE when hospital subtracts PhilHealth before computing the 20% Senior/PWD discount (PhilHealth Advisory 2023-0036)", () => {

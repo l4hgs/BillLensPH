@@ -78,10 +78,15 @@ export async function GET(request: Request) {
   if (code) {
     const cookieStore = await cookies();
     const cookieNext = cookieStore.get("billlens_auth_next")?.value;
-    const authMode = cookieStore.get("billlens_auth_mode")?.value || "signin";
+    const authMode =
+      searchParams.get("type") === "recovery"
+        ? "recovery"
+        : cookieStore.get("billlens_auth_mode")?.value || "signin";
     const resolvedNext =
-      searchParams.get("next") ||
-      (cookieNext ? decodeURIComponent(cookieNext) : "/scanner");
+      authMode === "recovery"
+        ? "/auth?recovery=1"
+        : searchParams.get("next") ||
+          (cookieNext ? decodeURIComponent(cookieNext) : "/scanner");
     const finalNext =
       resolvedNext.startsWith("/") && !resolvedNext.startsWith("//")
         ? resolvedNext

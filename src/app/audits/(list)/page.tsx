@@ -25,6 +25,9 @@ import type { AuditEngineResult } from "@/types/audit";
 interface AuditDoc {
   id: string;
   facility: string;
+  caseCodes: string[];
+  diagnosis: string;
+  packageKeywords: string[];
   total: number;
   fileSize: string;
   fileType: "PDF" | "DOCX" | "Scan";
@@ -301,9 +304,57 @@ export default function DocumentArchivePage() {
                 },
               ];
 
+          const detectedPackages = Array.isArray(audit?.detected_case_packages)
+            ? audit.detected_case_packages
+            : [];
+          const rawCodes = Array.isArray(raw.case_rate_codes_detected)
+            ? raw.case_rate_codes_detected.filter(
+                (c): c is string => typeof c === "string" && c.trim().length > 0
+              )
+            : [];
+          const caseCodes = Array.from(
+            new Set([
+              ...rawCodes.map((c) => c.trim().toUpperCase()),
+              ...detectedPackages
+                .map((pkg) =>
+                  typeof pkg?.code === "string" ? pkg.code.trim().toUpperCase() : ""
+                )
+                .filter(Boolean),
+            ])
+          );
+          const packageKeywords = Array.from(
+            new Set(
+              detectedPackages
+                .flatMap((pkg) => [
+                  typeof pkg?.keyword === "string" ? pkg.keyword.trim() : "",
+                  typeof pkg?.circular_number === "string"
+                    ? pkg.circular_number.trim()
+                    : "",
+                  typeof pkg?.circular_id === "string" ? pkg.circular_id.trim() : "",
+                ])
+                .filter(Boolean)
+            )
+          );
+          const diagnosis = [
+            typeof raw.primary_diagnosis === "string" ? raw.primary_diagnosis.trim() : "",
+            typeof raw.diagnosis_or_procedure === "string"
+              ? raw.diagnosis_or_procedure.trim()
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const rawHospitalName =
+            typeof raw.hospital_name === "string" ? raw.hospital_name.trim() : "";
+
           return {
             id: row.id,
-            facility: row.hospital_name || "Draft Hospital Statement",
+            facility:
+              row.hospital_name?.trim() ||
+              rawHospitalName ||
+              "Draft Hospital Statement",
+            caseCodes,
+            diagnosis,
+            packageKeywords,
             total: Number(row.total_billed ?? 0),
             fileSize:
               totalCompressed > 0 ? formatFileSize(totalCompressed) : "Staged",
@@ -357,15 +408,36 @@ export default function DocumentArchivePage() {
       if (!isOlderThan7d) return false;
     }
 
-    // 2. Text Search Filter (Facility, Tags, Date)
+    // 2. Text Search Filter (Facility, Case Codes, Diagnosis, Packages, Tags, Date)
     if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      const matchesFacility = doc.facility.toLowerCase().includes(q);
-      const matchesDate = doc.dateText.toLowerCase().includes(q);
-      const matchesTags = doc.tags.some((t) =>
-        t.label.toLowerCase().includes(q)
+      const rawQ = searchQuery.toLowerCase().trim();
+      const strippedQ = rawQ.replace(
+        /^(?:rvs|icd-?10|icd)\s+(?=[a-z0-9])/i,
+        ""
       );
-      if (!matchesFacility && !matchesDate && !matchesTags) {
+      const haystack = [
+        doc.facility,
+        doc.diagnosis,
+        doc.dateText,
+        doc.id,
+        ...doc.caseCodes,
+        ...doc.caseCodes.map((c) =>
+          /^\d+$/.test(c) ? `rvs ${c}` : `icd-10 ${c} icd ${c}`
+        ),
+        ...doc.packageKeywords,
+        ...doc.tags.map((t) => t.label),
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      const directMatch =
+        haystack.includes(rawQ) ||
+        (strippedQ.length > 0 && haystack.includes(strippedQ));
+      const tokens = strippedQ.split(/\s+/).filter(Boolean);
+      const tokenMatch =
+        tokens.length > 1 && tokens.every((token) => haystack.includes(token));
+
+      if (!directMatch && !tokenMatch) {
         return false;
       }
     }
@@ -554,6 +626,9 @@ export default function DocumentArchivePage() {
 
                     <p className="text-[11px] sm:text-xs text-slate-500 font-medium font-mono leading-snug sm:truncate">
                       {doc.fileSize} • {doc.fileType} • {doc.dateText}
+                      {doc.caseCodes.length > 0
+                        ? ` • ${doc.caseCodes.slice(0, 2).join(", ")}`
+                        : ""}
                     </p>
 
                     {/* Status & Audit Flag Tags */}
