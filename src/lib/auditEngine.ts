@@ -145,6 +145,85 @@ function isLumpSumDepartmentCharge(description: string): boolean {
 }
 
 /**
+ * Matches Emergency Room-only descriptions that map to the `Room & Board`
+ * category (ROOM_AND_ER) without indicating an inpatient ward/room confinement.
+ */
+const EMERGENCY_ONLY_ROOM_PATTERN =
+  /^\s*(emergency(\s+(room|dept|department|services?|fees?|charges?))?|er(\s+(fees?|charges?|services?|room))?|e\.r\.(\s*(fees?|charges?|room))?)\s*$/i;
+
+/**
+ * Normalizes PhilHealth RVS / ICD-10 case-rate codes so prefixes like
+ * `"RVS 44950"` or `"ICD-10 A01.0"` and dotless variants (`"A010"` <-> `"A01.0"`)
+ * compare identically.
+ */
+function normalizeCaseCode(raw: string): string {
+  const stripped = (raw || "")
+    .trim()
+    .replace(/^(?:rvs|icd[-\s]?10|case\s*rate|code|cr)\s*[:#-]?\s*/i, "");
+  return stripped.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Determines whether a bill represents an inpatient hospital confinement vs.
+ * an outpatient / ER / retail pharmacy encounter for NIRC Sec. 109(G) &
+ * BIR RR 16-2005 Sec. 4.109-1(B)(1)(g) / RR 7-2010 / RMC 71-2022 VAT rules:
+ *
+ * - Inpatient hospital confinement: Drugs/Medicines & Medical Supplies dispensed
+ *   by the hospital pharmacy/CSR as part of inpatient services are VAT-exempt
+ *   hospital services (straight 20% Senior/PWD discount, no `/ 1.12` stripping),
+ *   unless the SOA itself shows 12% VAT was billed & stripped.
+ * - Outpatient / ER walk-in / retail pharmacy: Drugs/Medicines & Medical Supplies
+ *   are subject to 12% VAT (`Billed / 1.12 * 0.80`), unless the specific item is
+ *   already VAT-exempt under TRAIN/CREATE (`is_vat_exempt` / `detectVatExemptFromDescription`).
+ */
+function isInpatientConfinementBill(
+  extracted: ExtractedBillData,
+  normalizedLineItems: ExtractedBillData["line_items"],
+  eligibilitySnapshot: EligibilitySnapshot
+): boolean {
+  const explicitEncounter = (
+    extracted as ExtractedBillData & { encounter_type?: string }
+  ).encounter_type
+    ?.trim()
+    .toLowerCase();
+  if (explicitEncounter === "inpatient") return true;
+  if (explicitEncounter === "outpatient") return false;
+
+  // Inpatient accommodation explicitly selected (basic ward or private room)
+  if (
+    eligibilitySnapshot.accommodation_type === "basic_ward" ||
+    eligibilitySnapshot.accommodation_type === "non_basic_private"
+  ) {
+    return true;
+  }
+
+  // Operating Room / Delivery Room / PACU line item
+  if (normalizedLineItems.some((item) => item.category === "Operating Room")) {
+    return true;
+  }
+
+  // Non-ER Room & Board line item (ward, private room, ICU, accommodation, etc.)
+  if (
+    normalizedLineItems.some(
+      (item) =>
+        item.category === "Room & Board" &&
+        !EMERGENCY_ONLY_ROOM_PATTERN.test((item.description || "").trim())
+    )
+  ) {
+    return true;
+  }
+
+  // Multi-day confinement dates (admission_date and discharge_date both present and distinct)
+  const admit = extracted.admission_date?.trim();
+  const discharge = extracted.discharge_date?.trim();
+  if (admit && discharge && admit !== discharge) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Rule engine for a single bill. Pure function: the PhilHealth package catalog
  * is passed in (see `packageCatalog.ts`) and nothing here holds peso rates,
  * so changing a case rate or circular is a data change, not a code change.
@@ -238,26 +317,59 @@ function matchPackages(
 ): CatalogPackage[] {
   const matched: CatalogPackage[] = [];
   const add = (pkg: CatalogPackage) => {
-    if (!matched.some((m) => m.code.toLowerCase() === pkg.code.toLowerCase())) {
+    if (
+      !matched.some(
+        (m) => normalizeCaseCode(m.code) === normalizeCaseCode(pkg.code)
+      )
+    ) {
       matched.push(pkg);
     }
   };
 
   for (const code of extracted.case_rate_codes_detected) {
-    const wanted = normalizeText(code);
-    const pkg = catalog.find((p) => normalizeText(p.code) === wanted);
+    const wanted = normalizeCaseCode(code);
+    if (!wanted) continue;
+    const pkg = catalog.find((p) => normalizeCaseCode(p.code) === wanted);
     if (pkg) add(pkg);
   }
   if (matched.length > 0) return matched;
 
-  if (extracted.diagnosis_or_procedure) {
-    const pkg = bestPackageForDiagnosis(
-      extracted.diagnosis_or_procedure,
-      catalog
+  const diagnosisCandidates = [
+    extracted.diagnosis_or_procedure?.trim(),
+    extracted.primary_diagnosis?.trim(),
+  ].filter((v): v is string => Boolean(v));
+
+  // Check if a catalog code is explicitly embedded in diagnosis text (e.g. "Typhoid fever (A01.0)" or "RVS 44950")
+  if (diagnosisCandidates.length > 0) {
+    const combinedDiagnosis = diagnosisCandidates.join(" ");
+    const diagTokens = new Set(
+      normalizeText(combinedDiagnosis)
+        .split(" ")
+        .filter((t) => t.length >= 3)
     );
-    if (pkg) add(pkg);
+    for (const pkg of catalog) {
+      const normCode = normalizeCaseCode(pkg.code);
+      if (
+        containsPhrase(combinedDiagnosis, pkg.code) ||
+        (normCode.length >= 4 && diagTokens.has(normCode))
+      ) {
+        add(pkg);
+      }
+    }
+    if (matched.length > 0) return matched;
+
+    for (const diag of diagnosisCandidates) {
+      const pkg = bestPackageForDiagnosis(diag, catalog);
+      if (pkg) add(pkg);
+      if (matched.length > 0) return matched;
+    }
+
+    if (diagnosisCandidates.length > 1) {
+      const pkg = bestPackageForDiagnosis(combinedDiagnosis, catalog);
+      if (pkg) add(pkg);
+      if (matched.length > 0) return matched;
+    }
   }
-  if (matched.length > 0) return matched;
 
   for (const item of extracted.line_items) {
     for (const pkg of catalog) {
@@ -318,10 +430,12 @@ export function runAuditEngine(
   const facilityOwnership: FacilityOwnership =
     eligibilitySnapshot.facility_ownership ?? fallbackFacilityOwnership;
   const noWardBedAvailable = Boolean(eligibilitySnapshot.no_ward_bed_available);
+  // Explicit `direct` contributors are NEVER NBB-eligible (even if Senior/PWD).
+  // Only `indirect_nbb`, `lifetime`, or `unknown` + Senior/PWD (RA 10645 / RA 11228) qualify.
   const isNbbQualifiedMember =
     eligibilitySnapshot.contributor_type === "indirect_nbb" ||
     eligibilitySnapshot.contributor_type === "lifetime" ||
-    isSeniorOrPwd;
+    (eligibilitySnapshot.contributor_type === "unknown" && isSeniorOrPwd);
   const isNbbEligible =
     facilityOwnership === "government" &&
     isNbbQualifiedMember &&
@@ -392,6 +506,67 @@ export function runAuditEngine(
     category: resolveBillingCategory(item.description, item.category),
   }));
 
+  const computedItemsGross = round2(
+    normalizedLineItems.reduce((sum, i) => sum + i.total_amount, 0)
+  );
+  const grossTotal = round2(extracted.gross_total || computedItemsGross);
+  const actualOutOfPocket = Math.max(
+    0,
+    round2(
+      Number.isFinite(extracted.net_balance_due) ? extracted.net_balance_due : 0
+    )
+  );
+  const explicitCashPayments = round2(
+    extracted.cash_or_hmo_payments_total ?? 0
+  );
+  const philhealthDeductedTotal = round2(extracted.philhealth_total || 0);
+  const headerDiscountCredit = round2(extracted.senior_pwd_discount_total || 0);
+
+  // When a bill already has ₱0.00 balance due and ₱0.00 cash/HMO paid (e.g., already
+  // NBB zero-balance or 100% PhilHealth/charity covered), treat as settled/covered.
+  const isAlreadyZeroBalanceBill =
+    grossTotal > 0 && actualOutOfPocket <= 0 && explicitCashPayments <= 0;
+
+  // Inpatient vs. outpatient VAT treatment under NIRC Sec. 109(G) & BIR RR 16-2005 / RMC 71-2022:
+  // Inpatient hospital pharmacy & CSR supplies are VAT-exempt hospital services (straight 20%),
+  // unless the SOA itself proves 12% VAT was billed and stripped (per-line discount > 20% or
+  // header statutory credit exceeding straight 20% across all eligible lines).
+  const isInpatientConfinement = isInpatientConfinementBill(
+    extracted,
+    normalizedLineItems,
+    eligibilitySnapshot
+  );
+  const hasNonExemptGoodsLine = normalizedLineItems.some(
+    (item) =>
+      (item.category === "Drugs/Medicines" ||
+        item.category === "Medical Supplies") &&
+      !(
+        Boolean(item.is_vat_exempt) ||
+        detectVatExemptFromDescription(item.description)
+      )
+  );
+  const straightDiscountAcrossEligible = round2(
+    normalizedLineItems.reduce((sum, item) => {
+      const eligible =
+        statutoryRule.eligible_categories.includes(item.category) ||
+        (statutoryRule.eligible_categories.includes("Room & Board") &&
+          FACILITY_SERVICE_CATEGORIES.has(item.category));
+      return eligible
+        ? sum + round2(item.total_amount * statutoryRule.discount_rate)
+        : sum;
+    }, 0)
+  );
+  const soaHeaderShowsVatStripped =
+    isSeniorOrPwd &&
+    isInpatientConfinement &&
+    hasNonExemptGoodsLine &&
+    headerDiscountCredit > straightDiscountAcrossEligible + 1;
+
+  // Track lines flagged solely for per-line missing_statutory_discount so stale flags
+  // can be cleanly suppressed when a summary-level SOA discount credit already covers them.
+  const missingStatutoryItemIds = new Set<string>();
+  const baseFlagReasonByItemId = new Map<string, string | undefined>();
+
   // 2. Audit every line item
   const auditedItems: AuditedLineItem[] = normalizedLineItems.map((item) => {
     const manualStatus = options.manualStatusOverrides?.[item.id];
@@ -427,6 +602,7 @@ export function runAuditEngine(
           (item.discount_applied || 0)
       );
     if (
+      isAlreadyZeroBalanceBill ||
       itemBalance <= 0 ||
       (item.philhealth_deducted &&
         item.philhealth_deducted >= item.total_amount)
@@ -499,14 +675,17 @@ export function runAuditEngine(
     }
 
     // Check C: Two-Tier Statutory Senior Citizen / PWD Discount & Mandatory Sequence
-    // Under RA 9994 / RA 10754, NIRC Sec. 109(G) (TRAIN Law / RA 10963), and BIR RR 7-2010:
-    //   - Tier 1 (VAT-Inclusive Goods: Drugs/Medicines & Medical Supplies):
-    //     Unless already VAT-exempt, strip 12% VAT first, then apply 20% discount:
-    //     Expected Relief = Billed − (Billed ÷ 1.12 × 0.80).
-    //   - Tier 2 (NIRC Sec. 109(G) VAT-Exempt Hospital & Medical Services: Room & Board / ER,
-    //     Operating Room, Laboratory/Diagnostics, Professional Fees):
-    //     Hospital, diagnostic, and physician services are VAT-exempt by law for all patients,
-    //     so apply a straight 20% discount: Expected Relief = Billed × 0.20.
+    // Under RA 9994 / RA 10754, NIRC Sec. 109(G) (TRAIN Law / RA 10963), BIR RR 16-2005
+    // Sec. 4.109-1(B)(1)(g), BIR RR 7-2010, and BIR RMC 71-2022:
+    //   - Hospital & medical services (Room & Board / ER, Operating Room,
+    //     Laboratory/Diagnostics, Professional Fees) are ALWAYS VAT-exempt -> straight 20%.
+    //   - Inpatient hospital-dispensed Drugs/Medicines & Medical Supplies rendered as part
+    //     of hospital confinement are VAT-exempt hospital services -> straight 20%, EXCEPT
+    //     when the SOA itself shows 12% VAT was billed & stripped (`hospitalBundledVatInDiscount`
+    //     or `soaHeaderShowsVatStripped`).
+    //   - Outpatient / ER / retail Drugs/Medicines & Medical Supplies carry 12% VAT ->
+    //     strip 12% VAT first (`Billed / 1.12`) then apply 20% discount, UNLESS the specific
+    //     item is already VAT-exempt (`item.is_vat_exempt` or `detectVatExemptFromDescription`).
     const isCategoryEligible =
       statutoryRule.eligible_categories.includes(item.category) ||
       (statutoryRule.eligible_categories.includes("Room & Board") &&
@@ -520,28 +699,26 @@ export function runAuditEngine(
         Boolean(item.is_vat_exempt) ||
         detectVatExemptFromDescription(item.description);
 
-      // If the hospital already applied a discount exceeding the straight 20% rate
-      // (meaning the hospital priced the line VAT-inclusive and bundled 12% VAT +
-      // partial 20% discount into `discount_applied`), evaluate on VAT-inclusive basis.
+      // If the hospital already applied a discount exceeding the straight 20% rate on a
+      // non-exempt item (meaning the hospital priced the line VAT-inclusive and bundled
+      // 12% VAT + partial 20% discount into `discount_applied`), evaluate VAT-inclusively.
       const hospitalBundledVatInDiscount =
+        !alreadyVatExemptGoods &&
         currentDiscount > item.total_amount * statutoryRule.discount_rate + 1;
+
+      const treatGoodsAsVatExempt =
+        alreadyVatExemptGoods ||
+        (isInpatientConfinement && !soaHeaderShowsVatStripped);
 
       vatTreatment = hospitalBundledVatInDiscount
         ? "vat_inclusive_goods"
-        : vatTreatmentFor(item.category, alreadyVatExemptGoods);
+        : vatTreatmentFor(item.category, treatGoodsAsVatExempt);
 
       const fullStatutoryRelief = computeStatutoryRelief(
         item.total_amount,
         vatTreatment,
         statutoryRule.vat_divisor,
         statutoryRule.discount_rate
-      );
-      const expectedVatExempt =
-        vatTreatment === "vat_inclusive_goods"
-          ? item.total_amount / statutoryRule.vat_divisor
-          : item.total_amount;
-      const expectedDiscount = round2(
-        expectedVatExempt * statutoryRule.discount_rate
       );
 
       // Statutory relief cannot exceed the remaining charge after PhilHealth
@@ -558,13 +735,43 @@ export function runAuditEngine(
       const discountPct = Math.round(statutoryRule.discount_rate * 100);
 
       // Detect Reversed Deduction Sequence ("PhilHealth First" violation):
-      // Hospital applied a discount (> 0) AND deducted PhilHealth (> 0), but computed
-      // the 20% discount AFTER subtracting PhilHealth instead of BEFORE.
-      if (
+      // Hospital applied a discount (> 0) AND deducted PhilHealth (> 0), and the applied
+      // discount matches computing the statutory discount AFTER subtracting PhilHealth.
+      const reversedCandidate1 =
+        vatTreatment === "vat_inclusive_goods"
+          ? round2(
+              item.total_amount -
+                item.total_amount / statutoryRule.vat_divisor +
+                Math.max(
+                  0,
+                  item.total_amount / statutoryRule.vat_divisor -
+                    philhealthOnItem
+                ) *
+                  statutoryRule.discount_rate
+            )
+          : round2(
+              Math.max(0, item.total_amount - philhealthOnItem) *
+                statutoryRule.discount_rate
+            );
+      const reversedCandidate2 =
+        vatTreatment === "vat_inclusive_goods"
+          ? computeStatutoryRelief(
+              Math.max(0, item.total_amount - philhealthOnItem),
+              "vat_inclusive_goods",
+              statutoryRule.vat_divisor,
+              statutoryRule.discount_rate
+            )
+          : undefined;
+      const lineSeqTol = Math.max(5, round2(maxPossibleRelief * 0.05));
+      const matchesLineReversedOrder =
         philhealthOnItem > 0 &&
         currentDiscount > 0 &&
-        currentDiscount < maxPossibleRelief - 1
-      ) {
+        currentDiscount < maxPossibleRelief - 1 &&
+        (Math.abs(currentDiscount - reversedCandidate1) <= lineSeqTol ||
+          (reversedCandidate2 !== undefined &&
+            Math.abs(currentDiscount - reversedCandidate2) <= lineSeqTol));
+
+      if (matchesLineReversedOrder) {
         if (!isItemizedVerification) {
           status = "review_worthy";
         }
@@ -595,8 +802,11 @@ export function runAuditEngine(
         });
       } else if (
         currentDiscount <
-        expectedDiscount * statutoryRule.incomplete_threshold
+          maxPossibleRelief * statutoryRule.incomplete_threshold &&
+        maxPossibleRelief - currentDiscount > 1
       ) {
+        baseFlagReasonByItemId.set(item.id, flagReason);
+        missingStatutoryItemIds.add(item.id);
         if (!isItemizedVerification) {
           status = "review_worthy";
         }
@@ -611,7 +821,9 @@ export function runAuditEngine(
             ? "+ 12% VAT exemption"
             : item.category === "Drugs/Medicines" ||
                 item.category === "Medical Supplies"
-              ? "(VAT-exempt item)"
+              ? alreadyVatExemptGoods
+                ? "(VAT-exempt item)"
+                : "(VAT-exempt inpatient hospital goods under NIRC Sec. 109(G))"
               : "(VAT-exempt hospital/medical service under NIRC Sec. 109(G))";
         flagReason = flagReason
           ? `${flagReason} Also missing ${privilegeLabel} ${discountPct}% discount ${vatNote} (potential relief: ${formatPHP(missedRelief)}).`
@@ -658,130 +870,63 @@ export function runAuditEngine(
   // 2a. Partial Credit Reconciliation (Prevent Double-Counting Existing SOA Credits):
   //     Reconcile `totalExpectedStatutoryRelief` against credits already granted in the
   //     SOA PAYMENT/CN column (`senior_pwd_discount_total`) and per-line `discount_applied`.
+  //     When both `headerDiscountCredit` and `lineDiscountSum` are positive, verify against
+  //     `grossTotal - discount - philhealth - payments ≈ net_balance_due` so a statement-wide
+  //     header total encompassing per-line discounts is never blindly double-counted.
   const lineDiscountSum = round2(
     normalizedLineItems.reduce((sum, i) => sum + (i.discount_applied || 0), 0)
   );
-  const headerDiscountCredit = round2(extracted.senior_pwd_discount_total || 0);
-  const totalAlreadyCreditedDiscount =
-    lineDiscountSum > 0 && headerDiscountCredit > 0
-      ? Math.abs(headerDiscountCredit - lineDiscountSum) <= 1
-        ? Math.max(headerDiscountCredit, lineDiscountSum)
-        : round2(headerDiscountCredit + lineDiscountSum)
-      : round2(headerDiscountCredit + lineDiscountSum);
+  let totalAlreadyCreditedDiscount: number;
+  if (lineDiscountSum > 0 && headerDiscountCredit > 0) {
+    if (Math.abs(headerDiscountCredit - lineDiscountSum) <= 1) {
+      totalAlreadyCreditedDiscount = Math.max(
+        headerDiscountCredit,
+        lineDiscountSum
+      );
+    } else {
+      const netBeforeDiscount = round2(
+        grossTotal - philhealthDeductedTotal - explicitCashPayments
+      );
+      const headerErr = Math.abs(
+        actualOutOfPocket -
+          Math.max(0, round2(netBeforeDiscount - headerDiscountCredit))
+      );
+      const lineErr = Math.abs(
+        actualOutOfPocket -
+          Math.max(0, round2(netBeforeDiscount - lineDiscountSum))
+      );
+      const sumCandidate = round2(headerDiscountCredit + lineDiscountSum);
+      const sumErr = Math.abs(
+        actualOutOfPocket -
+          Math.max(0, round2(netBeforeDiscount - sumCandidate))
+      );
+
+      if (sumErr <= 5 && sumErr < headerErr - 1 && sumErr < lineErr - 1) {
+        totalAlreadyCreditedDiscount = sumCandidate;
+      } else if (headerErr <= lineErr + 1) {
+        totalAlreadyCreditedDiscount = headerDiscountCredit;
+      } else if (lineErr <= 5) {
+        totalAlreadyCreditedDiscount = lineDiscountSum;
+      } else {
+        totalAlreadyCreditedDiscount = Math.max(
+          headerDiscountCredit,
+          lineDiscountSum
+        );
+      }
+    }
+  } else {
+    totalAlreadyCreditedDiscount = round2(
+      headerDiscountCredit + lineDiscountSum
+    );
+  }
 
   const unallocatedHeaderCredit = Math.max(
     0,
     round2(totalAlreadyCreditedDiscount - lineDiscountSum)
   );
 
-  if (isSeniorOrPwd && unallocatedHeaderCredit > 0) {
-    // Annotate any line item whose expected statutory relief matches the lump-sum
-    // SOA credit (e.g. CT-Scan ₱6,200 × 20% = ₱1,240.00 Senior Citizen Discount credit)
-    for (const item of auditedItems) {
-      if (
-        item.statutory_discount_eligible &&
-        item.expected_statutory_relief !== undefined &&
-        Math.abs(item.expected_statutory_relief - unallocatedHeaderCredit) <=
-          0.05
-      ) {
-        item.statutory_credit_applied = unallocatedHeaderCredit;
-        if (item.flag_reason) {
-          item.flag_reason = `${item.flag_reason} Note: SOA PAYMENT/CN column already credits ${formatPHP(unallocatedHeaderCredit)} (matching this item's 20% discount), which is netted out in the statement reconciliation below.`;
-        }
-        break;
-      }
-    }
-
-    if (!hasLineLevelSequenceFlag) {
-      estimatedSeniorSavings = Math.max(
-        0,
-        round2(totalExpectedStatutoryRelief - totalAlreadyCreditedDiscount)
-      );
-    }
-  }
-
-  // 2b. Statement-Summary Level Reversed Deduction Sequence Check:
-  //     When a hospital applies Senior/PWD discount and PhilHealth as lump sums in the SOA footer
-  //     (e.g., Gross ₱112,000 -> VAT-Exempt ₱100,000 -> -PhilHealth ₱20,000 -> -20% Discount ₱16,000 = ₱64,000 due
-  //      instead of the legal ₱60,000 due, creating a ₱4,000 overcharge).
-  if (
-    isSeniorOrPwd &&
-    !hasLineLevelSequenceFlag &&
-    extracted.philhealth_total > 0 &&
-    extracted.senior_pwd_discount_total > 0
-  ) {
-    // Only VAT-inclusive goods (Drugs/Medicines & Medical Supplies not already
-    // VAT-exempt) have 12% VAT stripped; hospital, diagnostic, and physician
-    // services are VAT-exempt under NIRC Sec. 109(G) and take a straight 20%.
-    // Uses line-item VAT classification when line items are available; with no
-    // line items, the goods portion is unknown, so the conservative straight-20%
-    // basis is used to avoid overstating the overcharge.
-    const legalVatAndDiscount =
-      normalizedLineItems.length > 0
-        ? round2(
-            normalizedLineItems.reduce((sum, item, idx) => {
-              const eligible =
-                statutoryRule.eligible_categories.includes(item.category) ||
-                (statutoryRule.eligible_categories.includes("Room & Board") &&
-                  FACILITY_SERVICE_CATEGORIES.has(item.category));
-              if (!eligible) return sum;
-              const treatment =
-                auditedItems[idx]?.vat_treatment ??
-                vatTreatmentFor(
-                  item.category,
-                  Boolean(item.is_vat_exempt) ||
-                    detectVatExemptFromDescription(item.description)
-                );
-              return (
-                sum +
-                computeStatutoryRelief(
-                  item.total_amount,
-                  treatment,
-                  statutoryRule.vat_divisor,
-                  statutoryRule.discount_rate
-                )
-              );
-            }, 0)
-          )
-        : round2(extracted.gross_total * statutoryRule.discount_rate);
-    const legalNetPayable = Math.max(
-      0,
-      extracted.gross_total - legalVatAndDiscount - extracted.philhealth_total
-    );
-
-    if (extracted.net_balance_due > legalNetPayable + 1) {
-      const summaryOvercharge = round2(
-        Math.max(0, extracted.net_balance_due - legalNetPayable)
-      );
-      const additionalSavings = round2(
-        Math.max(0, summaryOvercharge - estimatedSeniorSavings)
-      );
-      estimatedSeniorSavings = round2(
-        estimatedSeniorSavings + additionalSavings
-      );
-
-      flags.unshift({
-        type: "wrong_deduction_sequence",
-        severity: "high",
-        title: `Statutory Violation: PhilHealth Deducted Before ${privilegeLabel} Discount`,
-        description: `Statement summary shows PhilHealth (${formatPHP(extracted.philhealth_total)}) was subtracted prior to computing the ${Math.round(statutoryRule.discount_rate * 100)}% ${privilegeLabel} discount, inflating your net payable to ${formatPHP(extracted.net_balance_due)} instead of ${formatPHP(legalNetPayable)} (overcharge of ${formatPHP(summaryOvercharge)}). Under PhilHealth Advisory No. 2023-0036, PhilHealth Circular 0056-2012, and ${effectiveCitation}, the 12% VAT exemption and 20% discount must be applied FIRST across HCI and Professional Fees before deducting PhilHealth. Report unresolved violations to ${escalationAgency} or PhilHealth Callback Channel (0917-898-7442).`,
-        potential_savings: summaryOvercharge,
-      });
-    }
-  }
-
-  // 3. Separate HCI Fee vs PF Share Cap Verification & Fair Out-of-Pocket Math
-  const computedItemsGross = round2(
-    normalizedLineItems.reduce((sum, i) => sum + i.total_amount, 0)
-  );
-  const grossTotal = round2(extracted.gross_total || computedItemsGross);
-  const actualOutOfPocket = round2(extracted.net_balance_due);
-
-  // 3a. Arithmetic & Rounding Discrepancy Check on the Hospital's Stated Balance
-  const explicitCashPayments = round2(
-    extracted.cash_or_hmo_payments_total ?? 0
-  );
-  const philhealthDeductedTotal = round2(extracted.philhealth_total || 0);
+  // 2a-ii. Arithmetic & Rounding Discrepancy Check on the Hospital's Stated Balance
+  //        (Computed prior to Section 2b so `effectiveCashPayments` is included in `legalNetPayable`.)
   const balanceBeforePayments = round2(
     grossTotal - totalAlreadyCreditedDiscount - philhealthDeductedTotal
   );
@@ -838,6 +983,245 @@ export function runAuditEngine(
     });
   }
 
+  /**
+   * Removes stale per-line `missing_statutory_discount` flags and resets stale
+   * `review_worthy` statuses / `suggested_deduction` amounts on lines that were
+   * only flagged because their per-line `discount_applied` column was 0 while the
+   * summary-level SOA discount credit already covered them.
+   */
+  const suppressStaleMissingStatutoryFlags = (markFullyCredited: boolean) => {
+    for (let i = flags.length - 1; i >= 0; i--) {
+      if (flags[i].type === "missing_statutory_discount") {
+        flags.splice(i, 1);
+      }
+    }
+    for (const item of auditedItems) {
+      if (!missingStatutoryItemIds.has(item.id)) continue;
+      if (item.is_unbundled_overcharge || item.is_manual_override) continue;
+      if (markFullyCredited && item.expected_statutory_relief !== undefined) {
+        item.statutory_credit_applied = item.expected_statutory_relief;
+      }
+      if (item.status === "itemized_verification") {
+        item.suggested_deduction = 0;
+        item.requested_adjustment = 0;
+        item.flag_reason = baseFlagReasonByItemId.get(item.id);
+      } else if (item.status === "review_worthy") {
+        item.status = "out_of_pocket";
+        item.suggested_deduction = undefined;
+        item.requested_adjustment = undefined;
+        item.flag_reason = baseFlagReasonByItemId.get(item.id);
+      }
+    }
+  };
+
+  if (isSeniorOrPwd && unallocatedHeaderCredit > 0) {
+    if (!hasLineLevelSequenceFlag) {
+      estimatedSeniorSavings = Math.max(
+        0,
+        round2(totalExpectedStatutoryRelief - totalAlreadyCreditedDiscount)
+      );
+    }
+
+    if (!hasLineLevelSequenceFlag && estimatedSeniorSavings <= 0.5) {
+      // Summary-level SOA discount credit fully covers line-level statutory entitlement:
+      // suppress stale per-line missing_statutory_discount flags and statuses.
+      estimatedSeniorSavings = 0;
+      suppressStaleMissingStatutoryFlags(true);
+    } else {
+      // Partial summary credit (e.g. CT-Scan ₱6,200 × 20% = ₱1,240.00 Senior Citizen Discount):
+      // annotate any single line whose expected statutory relief matches the lump-sum SOA credit.
+      for (const item of auditedItems) {
+        if (
+          item.statutory_discount_eligible &&
+          item.expected_statutory_relief !== undefined &&
+          Math.abs(item.expected_statutory_relief - unallocatedHeaderCredit) <=
+            0.05
+        ) {
+          item.statutory_credit_applied = unallocatedHeaderCredit;
+          if (item.flag_reason) {
+            item.flag_reason = `${item.flag_reason} Note: SOA PAYMENT/CN column already credits ${formatPHP(unallocatedHeaderCredit)} (matching this item's 20% discount), which is netted out in the statement reconciliation below.`;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  // 2b. Statement-Summary Level Reversed Deduction Sequence Check (PhilHealth Advisory 2023-0036):
+  //     Fires ONLY when PhilHealth was genuinely subtracted BEFORE computing the 20% Senior/PWD
+  //     discount (not merely due to missing discounts on some lines, unbundled charges, or SOA
+  //     arithmetic discrepancy), includes `effectiveCashPayments` in `legalNetPayable`, and never
+  //     double-counts with line-level `estimatedSeniorSavings` or `arithmeticDiscrepancy`.
+  if (
+    isSeniorOrPwd &&
+    !isAlreadyZeroBalanceBill &&
+    !hasLineLevelSequenceFlag &&
+    philhealthDeductedTotal > 0 &&
+    totalAlreadyCreditedDiscount > 0
+  ) {
+    let eligibleGrossSum = 0;
+    let eligibleVatExemptBase = 0;
+    let rawLegalVatAndDiscount = 0;
+
+    if (normalizedLineItems.length > 0) {
+      normalizedLineItems.forEach((item, idx) => {
+        const audited = auditedItems[idx];
+        if (
+          audited?.is_unbundled_overcharge ||
+          (audited?.is_manual_override &&
+            (audited.status === "covered" || audited.status === "out_of_pocket"))
+        ) {
+          return;
+        }
+        const eligible =
+          statutoryRule.eligible_categories.includes(item.category) ||
+          (statutoryRule.eligible_categories.includes("Room & Board") &&
+            FACILITY_SERVICE_CATEGORIES.has(item.category));
+        if (!eligible) return;
+
+        const alreadyVatExemptGoods =
+          Boolean(item.is_vat_exempt) ||
+          detectVatExemptFromDescription(item.description);
+        const treatment =
+          audited?.vat_treatment ??
+          vatTreatmentFor(
+            item.category,
+            alreadyVatExemptGoods ||
+              (isInpatientConfinement && !soaHeaderShowsVatStripped)
+          );
+        eligibleGrossSum = round2(eligibleGrossSum + item.total_amount);
+        eligibleVatExemptBase = round2(
+          eligibleVatExemptBase +
+            (treatment === "vat_inclusive_goods"
+              ? item.total_amount / statutoryRule.vat_divisor
+              : item.total_amount)
+        );
+        rawLegalVatAndDiscount = round2(
+          rawLegalVatAndDiscount +
+            computeStatutoryRelief(
+              item.total_amount,
+              treatment,
+              statutoryRule.vat_divisor,
+              statutoryRule.discount_rate
+            )
+        );
+      });
+    } else {
+      eligibleGrossSum = grossTotal;
+      eligibleVatExemptBase = grossTotal;
+      rawLegalVatAndDiscount = round2(grossTotal * statutoryRule.discount_rate);
+    }
+
+    const eligibleVatComponent = Math.max(
+      0,
+      round2(eligibleGrossSum - eligibleVatExemptBase)
+    );
+    const legalVatAndDiscount = round2(
+      Math.min(
+        rawLegalVatAndDiscount,
+        Math.max(0, grossTotal - disputedOverchargeTotal - philhealthDeductedTotal)
+      )
+    );
+    const legalNetPayable = Math.max(
+      0,
+      round2(
+        grossTotal -
+          disputedOverchargeTotal -
+          legalVatAndDiscount -
+          philhealthDeductedTotal -
+          effectiveCashPayments
+      )
+    );
+    const discountShortfall = round2(
+      Math.max(0, legalVatAndDiscount - totalAlreadyCreditedDiscount)
+    );
+
+    const minSeqImpact = round2(
+      Math.min(eligibleVatExemptBase, philhealthDeductedTotal) *
+        statutoryRule.discount_rate
+    );
+    const revVatThenPh = round2(
+      eligibleVatComponent +
+        Math.max(0, eligibleVatExemptBase - philhealthDeductedTotal) *
+          statutoryRule.discount_rate
+    );
+    const revBaseAfterPh = round2(
+      Math.max(0, eligibleVatExemptBase - philhealthDeductedTotal) *
+        statutoryRule.discount_rate
+    );
+    const revGrossAfterPh = round2(
+      Math.max(0, eligibleGrossSum - philhealthDeductedTotal) *
+        statutoryRule.discount_rate
+    );
+    const revPhThenVatAndDisc =
+      eligibleVatComponent > 0
+        ? computeStatutoryRelief(
+            Math.max(0, eligibleGrossSum - philhealthDeductedTotal),
+            "vat_inclusive_goods",
+            statutoryRule.vat_divisor,
+            statutoryRule.discount_rate
+          )
+        : revVatThenPh;
+
+    const summarySeqTol = Math.max(5, round2(legalVatAndDiscount * 0.03));
+    const straightGrossDiscount = round2(
+      eligibleGrossSum * statutoryRule.discount_rate
+    );
+    const looksLikePureMissingVat =
+      eligibleVatComponent > 0 &&
+      Math.abs(totalAlreadyCreditedDiscount - straightGrossDiscount) <= 2 &&
+      Math.abs(totalAlreadyCreditedDiscount - revVatThenPh) > 2 &&
+      Math.abs(totalAlreadyCreditedDiscount - revBaseAfterPh) > 2;
+
+    const matchesSummaryReversedOrder =
+      discountShortfall > 1 &&
+      minSeqImpact > 1 &&
+      !looksLikePureMissingVat &&
+      [revVatThenPh, revBaseAfterPh, revGrossAfterPh, revPhThenVatAndDisc].some(
+        (candidate) =>
+          Math.abs(totalAlreadyCreditedDiscount - candidate) <= summarySeqTol
+      );
+
+    if (matchesSummaryReversedOrder && actualOutOfPocket > legalNetPayable + 1) {
+      // Bound by `discountShortfall` so SOA `arithmeticDiscrepancy` is never double-counted here.
+      const summaryOvercharge = round2(
+        Math.min(
+          discountShortfall,
+          Math.max(0, actualOutOfPocket - legalNetPayable)
+        )
+      );
+      if (summaryOvercharge > 1) {
+        if (normalizedLineItems.length === 0) {
+          totalExpectedStatutoryRelief = legalVatAndDiscount;
+        }
+        const additionalSavings = round2(
+          Math.max(0, summaryOvercharge - estimatedSeniorSavings)
+        );
+        estimatedSeniorSavings = round2(
+          estimatedSeniorSavings + additionalSavings
+        );
+
+        // When the reversed-sequence overcharge explains the entire statutory gap left after
+        // the summary SOA credit, suppress stale per-line missing_statutory_discount flags.
+        if (
+          unallocatedHeaderCredit > 0 &&
+          Math.abs(estimatedSeniorSavings - summaryOvercharge) <= 1
+        ) {
+          suppressStaleMissingStatutoryFlags(false);
+        }
+
+        flags.unshift({
+          type: "wrong_deduction_sequence",
+          severity: "high",
+          title: `Statutory Violation: PhilHealth Deducted Before ${privilegeLabel} Discount`,
+          description: `Statement summary shows PhilHealth (${formatPHP(philhealthDeductedTotal)}) was subtracted prior to computing the ${Math.round(statutoryRule.discount_rate * 100)}% ${privilegeLabel} discount, inflating your net payable to ${formatPHP(actualOutOfPocket)} instead of ${formatPHP(legalNetPayable)} (overcharge of ${formatPHP(summaryOvercharge)}). Under PhilHealth Advisory No. 2023-0036, PhilHealth Circular 0056-2012, and ${effectiveCitation}, the 12% VAT exemption and 20% discount must be applied FIRST across HCI and Professional Fees before deducting PhilHealth. Report unresolved violations to ${escalationAgency} or PhilHealth Callback Channel (0917-898-7442).`,
+          potential_savings: summaryOvercharge,
+        });
+      }
+    }
+  }
+
+  // 3. Separate HCI Fee vs PF Share Cap Verification & Fair Out-of-Pocket Math
   // PhilHealth 2nd Case Rate rule: when more than one case rate applies to a
   // single confinement, the higher-value (primary) case rate is paid in full and
   // the second case rate at 50%. At most two case rates are claimable.
@@ -884,62 +1268,192 @@ export function runAuditEngine(
     });
   }
 
-  const lineLevelHciDeducted = normalizedLineItems
-    .filter((i) => i.category !== "Professional Fees")
-    .reduce((sum, i) => sum + (i.philhealth_deducted || 0), 0);
-  const lineLevelPfDeducted = normalizedLineItems
-    .filter((i) => i.category === "Professional Fees")
-    .reduce((sum, i) => sum + (i.philhealth_deducted || 0), 0);
+  const lineLevelHciDeducted = round2(
+    normalizedLineItems
+      .filter((i) => i.category !== "Professional Fees")
+      .reduce((sum, i) => sum + (i.philhealth_deducted || 0), 0)
+  );
+  const lineLevelPfDeducted = round2(
+    normalizedLineItems
+      .filter((i) => i.category === "Professional Fees")
+      .reduce((sum, i) => sum + (i.philhealth_deducted || 0), 0)
+  );
   const hasLineLevelSplit = lineLevelHciDeducted + lineLevelPfDeducted > 0;
+
+  // Compute actual net billable HCI & PF charges (after unbundled write-offs and statutory relief)
+  // so PhilHealth shortfalls never exceed actual billable charges in either bucket or overall.
+  const totalStatutoryOnBill = round2(
+    totalAlreadyCreditedDiscount + estimatedSeniorSavings
+  );
+  const maxNetBillableAfterStatutory = Math.max(
+    0,
+    round2(grossTotal - disputedOverchargeTotal - totalStatutoryOnBill)
+  );
+  const maxClaimablePhilHealthAdditional = isAlreadyZeroBalanceBill
+    ? 0
+    : Math.max(
+        0,
+        round2(maxNetBillableAfterStatutory - philhealthDeductedTotal)
+      );
+
+  const hasHciLines = normalizedLineItems.some(
+    (i) => i.category !== "Professional Fees"
+  );
+  const hasPfLines = normalizedLineItems.some(
+    (i) => i.category === "Professional Fees"
+  );
+
+  const netLineChargeAfterStatutory = (idx: number): number => {
+    const item = normalizedLineItems[idx];
+    const audited = auditedItems[idx];
+    if (audited?.is_unbundled_overcharge) return 0;
+    const lineRelief = isSeniorOrPwd
+      ? Math.max(
+          audited?.expected_statutory_relief ?? 0,
+          item.discount_applied || 0
+        )
+      : item.discount_applied || 0;
+    return Math.max(0, round2(item.total_amount - lineRelief));
+  };
+
+  const unitemizedGrossGap = Math.max(0, round2(grossTotal - computedItemsGross));
+  const eligibleHciCharges = round2(
+    normalizedLineItems.reduce(
+      (sum, item, idx) =>
+        item.category !== "Professional Fees"
+          ? sum + netLineChargeAfterStatutory(idx)
+          : sum,
+      0
+    ) + unitemizedGrossGap
+  );
+  const eligiblePfCharges = round2(
+    normalizedLineItems.reduce(
+      (sum, item, idx) =>
+        item.category === "Professional Fees"
+          ? sum + netLineChargeAfterStatutory(idx)
+          : sum,
+      0
+    )
+  );
+
+  let effectiveHciCap = totalHciCap;
+  let effectivePfCap = totalPfCap;
+  let effectiveTotalCap = Math.min(
+    totalPhilHealthRate,
+    maxNetBillableAfterStatutory
+  );
+
+  if (hasLineLevelSplit || (hasHciLines && hasPfLines)) {
+    effectiveHciCap = round2(Math.min(totalHciCap, eligibleHciCharges));
+    effectivePfCap = round2(Math.min(totalPfCap, eligiblePfCharges));
+    effectiveTotalCap = round2(
+      Math.min(
+        effectiveHciCap + effectivePfCap,
+        maxNetBillableAfterStatutory
+      )
+    );
+  }
 
   let caseRateShortfall = 0;
 
-  if (matchedPackages.length > 0) {
+  if (matchedPackages.length > 0 && !isAlreadyZeroBalanceBill) {
+    const pkgSummaryText = matchedPackages
+      .map((p) => `${p.keyword} (${p.code})`)
+      .join(", ");
+
     if (hasLineLevelSplit) {
-      const hciShortfall = Math.max(0, totalHciCap - lineLevelHciDeducted);
-      const pfShortfall = Math.max(0, totalPfCap - lineLevelPfDeducted);
+      const rawHciShortfall = round2(
+        Math.max(0, effectiveHciCap - lineLevelHciDeducted)
+      );
+      const rawPfShortfall = round2(
+        Math.max(0, effectivePfCap - lineLevelPfDeducted)
+      );
+      const hasHciOverAllocation = lineLevelHciDeducted > effectiveHciCap + 1;
+      const hasPfOverAllocation = lineLevelPfDeducted > effectivePfCap + 1;
+      const totalBelowCapThreshold =
+        philhealthDeductedTotal < effectiveTotalCap * 0.9;
+
+      let remainingClaimablePool = round2(
+        Math.min(
+          Math.max(0, effectiveTotalCap - philhealthDeductedTotal),
+          maxClaimablePhilHealthAdditional
+        )
+      );
 
       if (
-        hciShortfall > 0 &&
-        lineLevelHciDeducted < totalHciCap * 0.9 &&
-        extracted.philhealth_total < totalPhilHealthRate * 0.9
+        effectiveHciCap > 0 &&
+        rawHciShortfall > 0 &&
+        lineLevelHciDeducted < effectiveHciCap * 0.9 &&
+        (totalBelowCapThreshold || hasPfOverAllocation)
       ) {
-        caseRateShortfall += hciShortfall;
+        const claimedHciShortfall = round2(
+          Math.min(rawHciShortfall, remainingClaimablePool)
+        );
+        remainingClaimablePool = round2(
+          Math.max(0, remainingClaimablePool - claimedHciShortfall)
+        );
+        caseRateShortfall = round2(caseRateShortfall + claimedHciShortfall);
+
+        const misallocNote =
+          hasPfOverAllocation && claimedHciShortfall < rawHciShortfall
+            ? ` (Note: PhilHealth PF deduction exceeded its ${formatPHP(effectivePfCap)} PF cap; request proper HCI vs. PF bucket allocation on Claim Form 2.)`
+            : "";
+
         flags.unshift({
           type: "excess_hci_charge",
           severity: "high",
           title: "Under-Deducted PhilHealth HCI Facility Fee",
-          description: `Hospital deducted ${formatPHP(lineLevelHciDeducted)} for the Health Care Institution (HCI) portion, but the case rate HCI allocation for ${matchedPackages.map((p) => `${p.keyword} (${p.code})`).join(", ")} is ${formatPHP(totalHciCap)}.`,
-          potential_savings: hciShortfall,
+          description: `Hospital deducted ${formatPHP(lineLevelHciDeducted)} for the Health Care Institution (HCI) portion, but the applicable case rate HCI cap for ${pkgSummaryText} is ${formatPHP(effectiveHciCap)}${effectiveHciCap < totalHciCap ? ` (capped at actual billable HCI charges vs. ${formatPHP(totalHciCap)} circular HCI ceiling)` : ""}.${misallocNote}`,
+          potential_savings: claimedHciShortfall,
         });
       }
 
       if (
-        pfShortfall > 0 &&
-        lineLevelPfDeducted < totalPfCap * 0.9 &&
-        extracted.philhealth_total < totalPhilHealthRate * 0.9
+        effectivePfCap > 0 &&
+        rawPfShortfall > 0 &&
+        lineLevelPfDeducted < effectivePfCap * 0.9 &&
+        (totalBelowCapThreshold || hasHciOverAllocation)
       ) {
-        caseRateShortfall += pfShortfall;
+        const claimedPfShortfall = round2(
+          Math.min(rawPfShortfall, remainingClaimablePool)
+        );
+        remainingClaimablePool = round2(
+          Math.max(0, remainingClaimablePool - claimedPfShortfall)
+        );
+        caseRateShortfall = round2(caseRateShortfall + claimedPfShortfall);
+
+        const misallocNote =
+          hasHciOverAllocation && claimedPfShortfall < rawPfShortfall
+            ? ` (Note: PhilHealth HCI deduction of ${formatPHP(lineLevelHciDeducted)} exceeded its ${formatPHP(effectiveHciCap)} HCI cap; verify Claim Form 2 PF allocation so the doctor does not separately collect the ${formatPHP(rawPfShortfall)} PF share.)`
+            : "";
+
         flags.unshift({
           type: "excess_hci_charge",
           severity: "high",
           title: "Under-Deducted PhilHealth Professional Fee (PF) Share",
-          description: `Hospital deducted ${formatPHP(lineLevelPfDeducted)} for the Doctor's Professional Fee (PF) portion, but the case rate PF allocation for ${matchedPackages.map((p) => `${p.keyword} (${p.code})`).join(", ")} is ${formatPHP(totalPfCap)}.`,
-          potential_savings: pfShortfall,
+          description: `Hospital deducted ${formatPHP(lineLevelPfDeducted)} for the Doctor's Professional Fee (PF) portion, but the applicable case rate PF cap for ${pkgSummaryText} is ${formatPHP(effectivePfCap)}${effectivePfCap < totalPfCap ? ` (capped at actual billable PF charges vs. ${formatPHP(totalPfCap)} circular PF ceiling)` : ""}.${misallocNote}`,
+          potential_savings: claimedPfShortfall,
         });
       }
-    } else if (extracted.philhealth_total < totalPhilHealthRate * 0.9) {
-      caseRateShortfall = Math.max(
-        0,
-        totalPhilHealthRate - extracted.philhealth_total
+    } else if (
+      effectiveTotalCap > 0 &&
+      philhealthDeductedTotal < effectiveTotalCap * 0.9
+    ) {
+      caseRateShortfall = round2(
+        Math.min(
+          Math.max(0, effectiveTotalCap - philhealthDeductedTotal),
+          maxClaimablePhilHealthAdditional
+        )
       );
-      flags.unshift({
-        type: "excess_hci_charge",
-        severity: "high",
-        title: "Under-Deducted PhilHealth Case Rate",
-        description: `Deducted ${formatPHP(extracted.philhealth_total)} vs. official PhilHealth Circular rate of ${formatPHP(totalPhilHealthRate)} for ${matchedPackages.map((p) => `${p.keyword} (${p.code})`).join(", ")} (HCI: ${formatPHP(totalHciCap)} | PF: ${formatPHP(totalPfCap)}). Verify Claim Form 2 with billing.`,
-        potential_savings: caseRateShortfall,
-      });
+      if (caseRateShortfall > 0) {
+        flags.unshift({
+          type: "excess_hci_charge",
+          severity: "high",
+          title: "Under-Deducted PhilHealth Case Rate",
+          description: `Deducted ${formatPHP(philhealthDeductedTotal)} vs. applicable PhilHealth Case Rate cap of ${formatPHP(effectiveTotalCap)} for ${pkgSummaryText} (HCI: ${formatPHP(effectiveHciCap)} | PF: ${formatPHP(effectivePfCap)}). Verify Claim Form 2 with billing.`,
+          potential_savings: caseRateShortfall,
+        });
+      }
     }
   }
 
@@ -948,13 +1462,13 @@ export function runAuditEngine(
   // relief gaps, and HCI/PF case rate shortfalls.
   const effectiveHospitalDue =
     actualOutOfPocket >= grossTotal &&
-    (extracted.philhealth_total > 0 || extracted.senior_pwd_discount_total > 0)
+    (philhealthDeductedTotal > 0 || totalAlreadyCreditedDiscount > 0)
       ? Math.max(
           0,
           round2(
             grossTotal -
-              extracted.philhealth_total -
-              extracted.senior_pwd_discount_total -
+              philhealthDeductedTotal -
+              totalAlreadyCreditedDiscount -
               effectiveCashPayments
           )
         )
@@ -976,9 +1490,10 @@ export function runAuditEngine(
   //    Under PhilHealth Circular 2017-0017, Circular 2016-0020 & RA 11223 (UHC Act),
   //    NBB applies ONLY at government facilities for qualified members in Basic / Ward
   //    accommodation (or in a private room when no basic/ward bed was available at admission).
+  //    Never triggers when remaining balance or stated out-of-pocket is already ₱0.00.
   let nbbSavings = 0;
 
-  if (isNbbEligible && balanceBeforeNbb > 0) {
+  if (isNbbEligible && balanceBeforeNbb > 0 && actualOutOfPocket > 0) {
     nbbSavings = balanceBeforeNbb;
     const memberCategoryText =
       eligibilitySnapshot.contributor_type === "indirect_nbb"
@@ -1069,7 +1584,7 @@ export function runAuditEngine(
 
   if (caseRateShortfall > 0) {
     negotiationBrief += `UNDER-DEDUCTED PHILHEALTH CASE RATE: ${formatPHP(caseRateShortfall)}\n`;
-    negotiationBrief += `Hospital deducted ${formatPHP(extracted.philhealth_total)} instead of the ${formatPHP(totalPhilHealthRate)} case rate allocation (HCI: ${formatPHP(totalHciCap)} | PF: ${formatPHP(totalPfCap)}).\n\n`;
+    negotiationBrief += `Hospital deducted ${formatPHP(philhealthDeductedTotal)} instead of the ${formatPHP(effectiveTotalCap)} applicable case rate allocation (HCI: ${formatPHP(effectiveHciCap)} | PF: ${formatPHP(effectivePfCap)}).\n\n`;
   }
 
   if (estimatedSeniorSavings > 0) {
@@ -1107,10 +1622,17 @@ export function runAuditEngine(
       : undefined);
 
   const hasPhilHealthAccounted =
-    extracted.philhealth_total > 0 || caseRateShortfall > 0;
+    philhealthDeductedTotal > 0 || caseRateShortfall > 0;
   const reconciledBalanceLabel = hasPhilHealthAccounted
     ? "Reconciled Balance Due (After PhilHealth Case Rate)"
     : "Reconciled Balance Due (Before PhilHealth Case Rate)";
+
+  const philhealthCoverageTotal =
+    philhealthDeductedTotal > 0
+      ? philhealthDeductedTotal
+      : matchedPackages.length > 0
+        ? effectiveTotalCap
+        : 0;
 
   return {
     audit_id: options.auditId,
@@ -1129,7 +1651,7 @@ export function runAuditEngine(
     ...(statutoryReconciliation
       ? { statutory_reconciliation: statutoryReconciliation }
       : {}),
-    philhealth_coverage_total: extracted.philhealth_total || totalPhilHealthRate,
+    philhealth_coverage_total: philhealthCoverageTotal,
     senior_pwd_savings: estimatedSeniorSavings,
     statutory_discount_type: resolvedDiscountType,
     eligibility_snapshot: eligibilitySnapshot,
