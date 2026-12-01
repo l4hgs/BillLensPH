@@ -59,6 +59,8 @@ export type AuditTier =
 
 export type FacilityOwnership = "government" | "private";
 
+export type EncounterType = "inpatient" | "outpatient" | "unknown";
+
 export type StatutoryDiscountType = "regular" | "senior" | "pwd";
 
 export type PhilHealthContributorType =
@@ -216,6 +218,8 @@ export interface ExtractedBillData {
   eligibility_snapshot?: EligibilitySnapshot;
   /** Inferred or user-selected hospital ownership ('government' | 'private'). */
   facility_ownership?: FacilityOwnership;
+  /** Whether the statement reflects an inpatient confinement vs. outpatient/OPD/retail pharmacy encounter. */
+  encounter_type?: EncounterType;
   /** Document classification gate: true only if the uploaded file is a hospital/clinic SOA or itemized medical bill. */
   is_hospital_bill?: boolean;
   /** Concise label of what document/image was detected by Vision OCR (e.g., 'Hospital Statement of Account', 'Non-medical photo'). */
