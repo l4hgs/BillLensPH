@@ -1576,7 +1576,8 @@ describe("Versioned packages & Multi-page OCR merge", () => {
       inclusive_items: [],
     });
 
-    // Private hospital -> is_nbb_eligible: false, lump-sum items -> itemized_verification with requested_adjustment: 0
+    // Private hospital inpatient confinement -> is_nbb_eligible: false;
+    // lump-sum items -> itemized_verification with straight 20% NIRC Sec. 109(G) inpatient Senior discount
     const privateAudit = runAuditEngine(lumpSumBill, {
       auditId: "private-lump-sum",
       referencePackages: [pkg44950],
@@ -1591,8 +1592,9 @@ describe("Versioned packages & Multi-page OCR merge", () => {
     });
     expect(privateAudit.is_nbb_eligible).toBe(false);
     expect(privateAudit.line_items[0].status).toBe("itemized_verification");
+    expect(privateAudit.line_items[0].vat_treatment).toBe("vat_exempt_service");
     expect(privateAudit.line_items[0].requested_adjustment).toBeCloseTo(
-      -3222.86,
+      -2256,
       2
     );
     expect(privateAudit.line_items[1].status).toBe("itemized_verification");
@@ -1746,7 +1748,7 @@ describe("Versioned packages & Multi-page OCR merge", () => {
     expect(brief).not.toContain("Malasakit Center");
   });
 
-  it("applies RA 9994 VAT exemption + 20% Senior discount on itemized_verification items for St. Jude Senior Citizen SOA", () => {
+  it("applies RA 9994 + NIRC Sec. 109(G) inpatient straight 20% Senior discount on itemized_verification items for St. Jude Senior Citizen SOA", () => {
     const pkg44950 = toCatalogPackage({
       case_code: "44950",
       procedure_keyword: "Open Appendectomy",
@@ -1833,24 +1835,27 @@ describe("Versioned packages & Multi-page OCR merge", () => {
     const pharmacy = audit.line_items.find((i) => i.id === "item-2");
     const lab = audit.line_items.find((i) => i.id === "item-3");
 
+    // Inpatient hospital confinement goods are VAT-exempt under NIRC Sec. 109(G) -> straight 20%
     expect(csr?.status).toBe("itemized_verification");
-    expect(csr?.suggested_deduction).toBeCloseTo(3222.86, 2);
-    expect(csr?.requested_adjustment).toBeCloseTo(-3222.86, 2);
+    expect(csr?.vat_treatment).toBe("vat_exempt_service");
+    expect(csr?.suggested_deduction).toBeCloseTo(2256, 2);
+    expect(csr?.requested_adjustment).toBeCloseTo(-2256, 2);
     expect(csr?.flag_reason).toContain("itemized charge slip");
-    expect(csr?.flag_reason).toContain("3,222.86");
+    expect(csr?.flag_reason).toContain("2,256.00");
 
     expect(pharmacy?.status).toBe("itemized_verification");
-    expect(pharmacy?.suggested_deduction).toBeCloseTo(4177.14, 2);
-    expect(pharmacy?.requested_adjustment).toBeCloseTo(-4177.14, 2);
+    expect(pharmacy?.vat_treatment).toBe("vat_exempt_service");
+    expect(pharmacy?.suggested_deduction).toBeCloseTo(2924, 2);
+    expect(pharmacy?.requested_adjustment).toBeCloseTo(-2924, 2);
 
     expect(lab?.status).toBe("itemized_verification");
     expect(lab?.suggested_deduction).toBeCloseTo(970, 2);
     expect(lab?.requested_adjustment).toBeCloseTo(-970, 2);
 
-    expect(audit.statutory_reconciliation?.total_entitled).toBeCloseTo(21720, 2);
-    expect(audit.senior_pwd_savings).toBeCloseTo(21720, 2);
+    expect(audit.statutory_reconciliation?.total_entitled).toBeCloseTo(19500, 2);
+    expect(audit.senior_pwd_savings).toBeCloseTo(19500, 2);
     expect(audit.case_rate_shortfall).toBe(46800);
     expect(audit.disputed_overcharge_total).toBe(0);
-    expect(audit.fair_out_of_pocket).toBeCloseTo(13980, 2);
+    expect(audit.fair_out_of_pocket).toBeCloseTo(16200, 2);
   });
 });
