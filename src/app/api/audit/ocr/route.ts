@@ -368,11 +368,29 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3a. Load targeted candidate packages for the extracted codes & diagnosis
+    // 3a. Load targeted candidate packages for the extracted codes, diagnosis,
+    //     service date, and line items (fallback when codes/diagnosis are absent)
+    const diagnosisParts = Array.from(
+      new Set(
+        [extractedData.primary_diagnosis, extractedData.diagnosis_or_procedure]
+          .map((s) => s?.trim())
+          .filter((s): s is string => Boolean(s))
+      )
+    );
+    const serviceDate =
+      extractedData.admission_date ||
+      extractedData.discharge_date ||
+      extractedData.statement_date ||
+      undefined;
+    const lineItemDescriptions = (extractedData.line_items ?? [])
+      .map((i) => i.description)
+      .filter((d): d is string => typeof d === "string" && d.trim().length > 0);
+
     const catalog = await loadCandidatePackagesForBill(supabase, {
       codes: extractedData.case_rate_codes_detected,
-      diagnosisText:
-        extractedData.primary_diagnosis || extractedData.diagnosis_or_procedure,
+      diagnosisText: diagnosisParts.join(" — ") || undefined,
+      serviceDate,
+      lineItemDescriptions,
     });
     if (catalog.error) {
       return NextResponse.json({ error: catalog.error }, { status: 503 });
@@ -398,11 +416,22 @@ export async function POST(req: NextRequest) {
                 : "regular"
               : undefined;
 
+    const fallbackFacilityOwnership =
+      extractedData.facility_ownership === "government" ||
+      extractedData.facility_ownership === "private"
+        ? extractedData.facility_ownership
+        : extractedData.eligibility_snapshot?.facility_ownership ===
+              "government" ||
+            extractedData.eligibility_snapshot?.facility_ownership === "private"
+          ? extractedData.eligibility_snapshot.facility_ownership
+          : "private";
+
     const resolvedEligibility: EligibilitySnapshot =
       normalizeEligibilitySnapshot(
         eligibilitySnapshot ??
           existingRaw.eligibility_snapshot ??
-          extractedData.eligibility_snapshot
+          extractedData.eligibility_snapshot,
+        fallbackFacilityOwnership
       );
 
     const auditResult = runAuditEngine(extractedData, {

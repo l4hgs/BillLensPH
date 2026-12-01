@@ -73,12 +73,21 @@ const DEFAULT_CODE_ALIASES: Record<string, string[]> = {
   "44950": [
     "appendectomy set",
     "surgical drape",
+    "surgical gown",
     "retractor",
     "suture",
+    "vicryl",
+    "chromic",
     "surgical gauze",
     "laparotomy pad",
     "scalpel blade",
+    "suction tubing",
+    "electrocautery",
+    "grounding pad",
+    "cefazolin",
+    "metronidazole",
     "pacu",
+    "recovery room",
   ],
   "93458": [
     "introducer sheath",
@@ -137,11 +146,38 @@ const DEFAULT_CODE_ALIASES: Record<string, string[]> = {
     "dialyzer",
     "dialysate",
     "blood tubing",
+    "dialysis tubing",
     "tubing line",
     "fistula needle",
     "avf needle",
     "heparin",
     "saline flush",
+    "acid concentrate",
+    "bicarbonate",
+    "bicarb",
+    "hemodialysis kit",
+    "dialysis kit",
+    "dressing kit",
+  ],
+  "A01.0": [
+    "widal",
+    "typhidot",
+    "salmonella",
+    "blood culture",
+    "stool culture",
+    "cbc",
+    "urinalysis",
+    "fecalysis",
+    "ceftriaxone",
+    "ciprofloxacin",
+    "azithromycin",
+    "chloramphenicol",
+    "paracetamol",
+    "iv cannula",
+    "infusion set",
+    "lactated ringer",
+    "normal saline",
+    "oral rehydration",
   ],
   "J18.9": [
     "chest x ray",
@@ -168,6 +204,16 @@ const DEFAULT_CODE_ALIASES: Record<string, string[]> = {
     "microdrip",
     "high flow oxygen",
   ],
+  "A97.0": [
+    "cbc",
+    "hematocrit",
+    "platelet count",
+    "ns1",
+    "dengue igm",
+    "iv cannula",
+    "oral rehydration",
+    "paracetamol",
+  ],
   "A97.1": [
     "cbc",
     "hematocrit",
@@ -179,6 +225,51 @@ const DEFAULT_CODE_ALIASES: Record<string, string[]> = {
     "extension tubing",
     "oral rehydration",
     "paracetamol",
+  ],
+  "A97.2": [
+    "cbc",
+    "hematocrit",
+    "platelet count",
+    "ns1",
+    "dengue igm",
+    "iv cannula",
+    "stopcock",
+    "extension tubing",
+    "lactated ringer",
+    "normal saline",
+    "paracetamol",
+  ],
+  "N39.0": [
+    "urinalysis",
+    "urine culture",
+    "cbc",
+    "ceftriaxone",
+    "cefuroxime",
+    "ciprofloxacin",
+    "iv cannula",
+    "infusion set",
+  ],
+  "O80.0": [
+    "delivery room",
+    "delivery pack",
+    "episiotomy",
+    "lidocaine",
+    "oxytocin",
+    "cord clamp",
+    "suction bulb",
+    "vitamin k",
+    "erythromycin eye",
+    "hygiene kit",
+  ],
+  "O82.0": [
+    "spinal anesthesia tray",
+    "spinal needle",
+    "bupivacaine",
+    "laparotomy drape",
+    "suture",
+    "oxytocin",
+    "methylergometrine",
+    "pacu",
   ],
   "A09.9": [
     "fecalysis",
@@ -248,9 +339,88 @@ const DEFAULT_CODE_ALIASES: Record<string, string[]> = {
   ],
 };
 
+const CODE_PREFIX_REGEX =
+  /^(?:(?:RVS|ICD(?:-?\s*10(?:-?CM)?)?|CPT|CASE\s*RATE|ACR)\s*(?:CODE)?\s*[:#-]?\s*)+/i;
+
+/**
+ * Normalizes raw OCR/SOA case rate codes into canonical lookup variants:
+ * - Strips common hospital prefixes (`RVS `, `ICD-10:`, `ICD `, `CPT `, etc.)
+ * - Generates both dotted and dotless ICD-10 forms (`A01.0` <-> `A010`, `J18.9` <-> `J189`)
+ */
+export function normalizeCaseCodeCandidates(
+  rawCodes?: ReadonlyArray<string | null | undefined>
+): string[] {
+  const candidates = new Set<string>();
+
+  for (const raw of rawCodes ?? []) {
+    if (typeof raw !== "string") continue;
+    let cleaned = raw
+      .trim()
+      .replace(/^[\[(]+/, "")
+      .replace(/[\]),;]+$/, "")
+      .trim()
+      .replace(CODE_PREFIX_REGEX, "")
+      .trim()
+      .toUpperCase();
+
+    if (!cleaned) continue;
+
+    // Collapse accidental whitespace around an ICD-10 dot (e.g. "A01 . 0" -> "A01.0")
+    cleaned = cleaned.replace(
+      /^([A-Z]\d{2})\s*\.\s*([A-Z0-9]{1,4})\b/,
+      "$1.$2"
+    );
+
+    // Strip trailing diagnosis text if attached (e.g. "A01.0 - Typhoid fever")
+    const leadingCode = cleaned.match(
+      /^([A-Z]\d{2}(?:\.?[A-Z0-9]{1,4})?|\d{4,6})(?:\s*[-–—:(].*|\s+[A-Z].*)?$/
+    );
+    if (leadingCode) {
+      cleaned = leadingCode[1];
+    }
+
+    if (!cleaned) continue;
+
+    // Dotted ICD-10 -> include both dotted ("A01.0") and dotless ("A010")
+    const dottedIcd = cleaned.match(/^([A-Z]\d{2})\.([A-Z0-9]{1,4})$/);
+    if (dottedIcd) {
+      candidates.add(`${dottedIcd[1]}.${dottedIcd[2]}`);
+      candidates.add(`${dottedIcd[1]}${dottedIcd[2]}`);
+      continue;
+    }
+
+    // Dotless ICD-10 (e.g. "A010", "J189") -> include both dotted ("A01.0") and dotless ("A010")
+    const dotlessIcd = cleaned.match(/^([A-Z]\d{2})([A-Z0-9]{1,4})$/);
+    if (dotlessIcd) {
+      candidates.add(`${dotlessIcd[1]}.${dotlessIcd[2]}`);
+      candidates.add(`${dotlessIcd[1]}${dotlessIcd[2]}`);
+      continue;
+    }
+
+    candidates.add(cleaned);
+  }
+
+  return Array.from(candidates);
+}
+
 export function defaultAliasesForCode(caseCode: string): PackageAlias[] {
-  const tokens = DEFAULT_CODE_ALIASES[caseCode.toUpperCase()] ?? [];
-  return tokens.map((alias) => ({ alias, kind: "token" }));
+  const candidates = normalizeCaseCodeCandidates([caseCode]);
+  for (const candidate of candidates) {
+    const tokens = DEFAULT_CODE_ALIASES[candidate];
+    if (tokens && tokens.length > 0) {
+      return tokens.map((alias) => ({ alias, kind: "token" }));
+    }
+    // Allow 5-char ICD-10-CM subcodes (e.g. "A01.00") to inherit 4-char parent aliases ("A01.0")
+    const parentMatch = candidate.match(/^([A-Z]\d{2}\.\d)[A-Z0-9]+$/);
+    if (parentMatch) {
+      const parentTokens = DEFAULT_CODE_ALIASES[parentMatch[1]];
+      if (parentTokens && parentTokens.length > 0) {
+        return parentTokens.map((alias) => ({ alias, kind: "token" }));
+      }
+    }
+  }
+  const direct = DEFAULT_CODE_ALIASES[caseCode.trim().toUpperCase()] ?? [];
+  return direct.map((alias) => ({ alias, kind: "token" }));
 }
 
 /** Maps a `philhealth_packages` row plus its aliases to the engine's shape. */
@@ -343,8 +513,10 @@ export function toStatutoryRule(
     | "eligible_categories"
     | "citation"
   > & {
+    circular_number?: string | null;
     effective_from?: string | null;
     effective_to?: string | null;
+    superseded_by?: string | null;
   }
 ): StatutoryRule {
   return {
@@ -356,17 +528,214 @@ export function toStatutoryRule(
     eligible_categories: (row.eligible_categories ??
       []) as ExtractedLineItem["category"][],
     citation: row.citation || "RA 9994 / RA 10754",
+    ...(row.circular_number ? { circular_number: row.circular_number } : {}),
     ...(row.effective_from ? { effective_from: row.effective_from } : {}),
     ...(row.effective_to !== undefined
       ? { effective_to: row.effective_to }
       : {}),
+    ...(row.superseded_by !== undefined
+      ? { superseded_by: row.superseded_by }
+      : {}),
   };
+}
+
+const MONTH_NAME_TO_NUMBER: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function formatValidIsoDate(
+  year: number,
+  month: number,
+  day: number
+): string | null {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    year < 1900 ||
+    year > 2100 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/**
+ * Normalizes ISO and common Philippine hospital SOA date formats
+ * (`YYYY-MM-DD`, `YYYY/MM/DD`, `MM/DD/YYYY`, `MMM DD, YYYY`, `DD-MMM-YYYY`)
+ * into strict `YYYY-MM-DD`. Returns `null` when invalid or unparseable.
+ */
+export function normalizeServiceDate(rawDate?: string | null): string | null {
+  if (typeof rawDate !== "string") return null;
+  const trimmed = rawDate.trim();
+  if (!trimmed) return null;
+
+  // Strip optional time / timezone suffix (e.g. "T08:30:00Z", " 10:15 AM")
+  const cleaned = trimmed
+    .replace(
+      /(?:[T\s]+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:AM|PM|Z|[+-]\d{2}:?\d{2}))?)$/i,
+      ""
+    )
+    .trim();
+
+  // 1. YYYY-MM-DD, YYYY/MM/DD, or YYYY.MM.DD
+  const ymd = cleaned.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (ymd) {
+    return formatValidIsoDate(
+      Number.parseInt(ymd[1], 10),
+      Number.parseInt(ymd[2], 10),
+      Number.parseInt(ymd[3], 10)
+    );
+  }
+
+  // 2. MM/DD/YYYY or MM-DD-YYYY (with unambiguous DD/MM/YYYY fallback if first > 12)
+  const mdy = cleaned.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (mdy) {
+    const first = Number.parseInt(mdy[1], 10);
+    const second = Number.parseInt(mdy[2], 10);
+    const year = Number.parseInt(mdy[3], 10);
+    if (first > 12 && second <= 12) {
+      return formatValidIsoDate(year, second, first);
+    }
+    return formatValidIsoDate(year, first, second);
+  }
+
+  // 3. MMM DD, YYYY / MMMM DD, YYYY / MMM. DD YYYY
+  const monthFirst = cleaned.match(
+    /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/i
+  );
+  if (monthFirst) {
+    const month = MONTH_NAME_TO_NUMBER[monthFirst[1].toLowerCase()];
+    if (month) {
+      return formatValidIsoDate(
+        Number.parseInt(monthFirst[3], 10),
+        month,
+        Number.parseInt(monthFirst[2], 10)
+      );
+    }
+  }
+
+  // 4. DD-MMM-YYYY / DD MMM YYYY / DD-MMMM-YYYY
+  const dayFirst = cleaned.match(
+    /^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([A-Za-z]{3,9})\.?[\s,-]+(\d{4})$/i
+  );
+  if (dayFirst) {
+    const month = MONTH_NAME_TO_NUMBER[dayFirst[2].toLowerCase()];
+    if (month) {
+      return formatValidIsoDate(
+        Number.parseInt(dayFirst[3], 10),
+        month,
+        Number.parseInt(dayFirst[1], 10)
+      );
+    }
+  }
+
+  return null;
+}
+
+function parseCircularRank(
+  raw?: string | null
+): { year: number; seq: number } | null {
+  if (!raw) return null;
+  const match = raw.trim().match(/(\d{4})\s*[-–/]\s*(\d+)/);
+  if (!match) return null;
+  return {
+    year: Number.parseInt(match[1], 10),
+    seq: Number.parseInt(match[2], 10),
+  };
+}
+
+function compareCircularDesc(
+  circA?: string | null,
+  circB?: string | null
+): number {
+  const rankA = parseCircularRank(circA);
+  const rankB = parseCircularRank(circB);
+  if (rankA && rankB) {
+    if (rankA.year !== rankB.year) return rankB.year - rankA.year;
+    if (rankA.seq !== rankB.seq) return rankB.seq - rankA.seq;
+  } else if (rankA || rankB) {
+    return rankA ? -1 : 1;
+  }
+  return (circB ?? "").localeCompare(circA ?? "");
+}
+
+function comparePackageVersionsDesc(
+  a: CatalogPackage,
+  b: CatalogPackage
+): number {
+  const supA = Boolean(a.superseded_by && a.superseded_by.trim());
+  const supB = Boolean(b.superseded_by && b.superseded_by.trim());
+  if (supA !== supB) return supA ? 1 : -1;
+
+  const verA = a.is_verified !== false;
+  const verB = b.is_verified !== false;
+  if (verA !== verB) return verA ? -1 : 1;
+
+  const fromA = normalizeServiceDate(a.effective_from) ?? "0000-00-00";
+  const fromB = normalizeServiceDate(b.effective_from) ?? "0000-00-00";
+  if (fromA !== fromB) return fromB.localeCompare(fromA);
+
+  const circA = formatCircularNumber(a.circular_number, a.circular_id);
+  const circB = formatCircularNumber(b.circular_number, b.circular_id);
+  return compareCircularDesc(circA, circB);
+}
+
+function compareStatutoryRuleVersionsDesc(
+  a: StatutoryRule,
+  b: StatutoryRule
+): number {
+  const supA = Boolean(a.superseded_by && a.superseded_by.trim());
+  const supB = Boolean(b.superseded_by && b.superseded_by.trim());
+  if (supA !== supB) return supA ? 1 : -1;
+
+  const fromA = normalizeServiceDate(a.effective_from) ?? "0000-00-00";
+  const fromB = normalizeServiceDate(b.effective_from) ?? "0000-00-00";
+  if (fromA !== fromB) return fromB.localeCompare(fromA);
+
+  return compareCircularDesc(a.circular_number, b.circular_number);
 }
 
 /**
  * Given multiple versioned rows in `statutory_rules`, selects the single active
- * statutory rule for `serviceDate` (YYYY-MM-DD). Falls back to the latest
- * `effective_from` version when `serviceDate` is missing or outside explicit windows.
+ * statutory rule for `serviceDate` (ISO or common Philippine SOA date formats).
+ * Falls back to the latest non-superseded version when `serviceDate` is missing
+ * or outside explicit windows.
  */
 export function selectStatutoryRuleForDate(
   rules: StatutoryRule[],
@@ -384,36 +753,29 @@ export function selectStatutoryRuleForDate(
     return candidates[0];
   }
 
-  const parsedTarget =
-    serviceDate && /^\d{4}-\d{2}-\d{2}/.test(serviceDate.trim())
-      ? serviceDate.trim().slice(0, 10)
-      : null;
-
-  const sorted = [...candidates].sort((a, b) => {
-    const fromA = a.effective_from || "0000-00-00";
-    const fromB = b.effective_from || "0000-00-00";
-    return fromB.localeCompare(fromA);
-  });
+  const parsedTarget = normalizeServiceDate(serviceDate);
 
   if (parsedTarget) {
-    const matchingDate = sorted.find((r) => {
-      const from = r.effective_from || "0000-00-00";
-      const to = r.effective_to || "9999-12-31";
+    const matchingDate = candidates.filter((r) => {
+      const from = normalizeServiceDate(r.effective_from) ?? "0000-00-00";
+      const to = normalizeServiceDate(r.effective_to) ?? "9999-12-31";
       return from <= parsedTarget && parsedTarget <= to;
     });
-    if (matchingDate) {
-      return matchingDate;
+    if (matchingDate.length > 0) {
+      matchingDate.sort(compareStatutoryRuleVersionsDesc);
+      return matchingDate[0];
     }
   }
 
-  return sorted[0];
+  const fallback = [...candidates].sort(compareStatutoryRuleVersionsDesc);
+  return fallback[0];
 }
 
 /**
  * Given multiple versioned rows per `case_code`, selects the single active
- * package version for each `case_code` on `serviceDate` (YYYY-MM-DD).
- * If `serviceDate` is missing or no version covers that exact date, picks the
- * version with the latest `effective_from`.
+ * package version for each `case_code` on `serviceDate` (ISO or common
+ * Philippine SOA date formats). Breaks ties deterministically by preferring
+ * non-superseded, verified, latest `effective_from`, and newest circular number.
  */
 export function selectActivePackagesForDate(
   packages: CatalogPackage[],
@@ -421,16 +783,13 @@ export function selectActivePackagesForDate(
 ): CatalogPackage[] {
   const byCode = new Map<string, CatalogPackage[]>();
   for (const pkg of packages) {
-    const key = pkg.code.toUpperCase();
+    const key = pkg.code.trim().toUpperCase();
     const list = byCode.get(key) ?? [];
     list.push(pkg);
     byCode.set(key, list);
   }
 
-  const parsedTarget =
-    serviceDate && /^\d{4}-\d{2}-\d{2}/.test(serviceDate.trim())
-      ? serviceDate.trim().slice(0, 10)
-      : null;
+  const parsedTarget = normalizeServiceDate(serviceDate);
 
   const selected: CatalogPackage[] = [];
 
@@ -440,26 +799,21 @@ export function selectActivePackagesForDate(
       continue;
     }
 
-    // Sort descending by effective_from (latest first)
-    const sorted = [...versions].sort((a, b) => {
-      const fromA = a.effective_from || "0000-00-00";
-      const fromB = b.effective_from || "0000-00-00";
-      return fromB.localeCompare(fromA);
-    });
-
     if (parsedTarget) {
-      const matchingDate = sorted.find((v) => {
-        const from = v.effective_from || "0000-00-00";
-        const to = v.effective_to || "9999-12-31";
+      const matching = versions.filter((v) => {
+        const from = normalizeServiceDate(v.effective_from) ?? "0000-00-00";
+        const to = normalizeServiceDate(v.effective_to) ?? "9999-12-31";
         return from <= parsedTarget && parsedTarget <= to;
       });
-      if (matchingDate) {
-        selected.push(matchingDate);
+      if (matching.length > 0) {
+        matching.sort(comparePackageVersionsDesc);
+        selected.push(matching[0]);
         continue;
       }
     }
 
-    selected.push(sorted[0]);
+    const fallback = [...versions].sort(comparePackageVersionsDesc);
+    selected.push(fallback[0]);
   }
 
   return selected;
@@ -616,7 +970,8 @@ async function loadScopedAliases(
 }
 
 async function loadStatutoryRulesTable(
-  supabase: SupabaseClient<Database>
+  supabase: SupabaseClient<Database>,
+  serviceDate?: string
 ): Promise<{ statutoryRule?: StatutoryRule; statutoryRules: StatutoryRule[] }> {
   let statutoryRule: StatutoryRule | undefined;
   let statutoryRules: StatutoryRule[] = [];
@@ -628,7 +983,7 @@ async function loadStatutoryRulesTable(
       statutoryRules = (ruleRows as StatutoryRuleRow[]).map((r) =>
         toStatutoryRule(r)
       );
-      statutoryRule = selectStatutoryRuleForDate(statutoryRules);
+      statutoryRule = selectStatutoryRuleForDate(statutoryRules, serviceDate);
     }
   } catch {
     // Optional table before migration 004 is applied
@@ -786,7 +1141,439 @@ const CLINICAL_STOPWORDS = new Set([
   "surgery",
   "open",
   "total",
+  "session",
+  "sessions",
+  "care",
+  "hospital",
+  "clinic",
+  "center",
+  "medical",
+  "surgical",
+  "treatment",
+  "management",
+  "monitoring",
+  "observation",
+  "evaluation",
+  "consultation",
+  "consult",
+  "examination",
+  "admission",
+  "discharge",
+  "confinement",
+  "diagnosis",
+  "admitting",
+  "final",
+  "working",
+  "impression",
+  "principal",
+  "uncomplicated",
+  "complicated",
+  "suspected",
+  "probable",
+  "confirmed",
+  "elsewhere",
+  "classified",
+  "package",
+  "rate",
+  "case",
 ]);
+
+/**
+ * Generic symptom/modifier tokens that match hundreds of unrelated ICD-10/RVS
+ * rows when queried alone (e.g. "fever" in "Typhoid fever"). Kept for multi-word
+ * phrase queries and only used as standalone tokens when no specific clinical
+ * token exists.
+ */
+const BROAD_CLINICAL_TOKENS = new Set([
+  "fever",
+  "pain",
+  "infection",
+  "infectious",
+  "inflammation",
+  "inflammatory",
+  "bleeding",
+  "hemorrhage",
+  "failure",
+  "insufficiency",
+  "deficiency",
+  "obstruction",
+  "injury",
+  "trauma",
+  "fracture",
+  "wound",
+  "lesion",
+  "mass",
+  "complication",
+  "complications",
+  "repair",
+  "excision",
+  "incision",
+  "removal",
+  "drainage",
+  "biopsy",
+  "therapy",
+  "section",
+  "tract",
+  "abdominal",
+  "chest",
+  "blood",
+  "skin",
+  "soft",
+  "tissue",
+  "organ",
+  "body",
+]);
+
+/**
+ * Common Philippine/British clinical spelling variants mapped to canonical ACR
+ * search equivalents so terms like "Caesarean" match "Cesarean" packages.
+ */
+const CLINICAL_SPELLING_VARIANTS: Record<string, string[]> = {
+  caesarean: ["caesarean", "cesarean"],
+  caesarian: ["caesarian", "cesarean"],
+  "c-section": ["cesarean", "caesarean"],
+  haemodialysis: ["haemodialysis", "hemodialysis"],
+  haemorrhage: ["haemorrhage", "hemorrhage"],
+  haemorrhagic: ["haemorrhagic", "hemorrhagic"],
+  diarrhoea: ["diarrhoea", "diarrhea"],
+  anaemia: ["anaemia", "anemia"],
+  oedema: ["oedema", "edema"],
+  paediatric: ["paediatric", "pediatric"],
+  gynaecologic: ["gynaecologic", "gynecologic"],
+};
+
+const LINE_ITEM_PROCEDURE_SUFFIX =
+  /(?:ectomy|otomy|ostomy|plasty|scopy|rrhaphy|tripsy|centesis|dialysis|angioplasty|catheterization|phacoemulsification|resection|debridement|transplant|amputation)$/i;
+
+const HIGH_SIGNAL_CLINICAL_TERMS = new Set([
+  "typhoid",
+  "dengue",
+  "pneumonia",
+  "bronchopneumonia",
+  "hemodialysis",
+  "haemodialysis",
+  "dialysis",
+  "caesarean",
+  "caesarian",
+  "cesarean",
+  "c-section",
+  "appendicitis",
+  "appendectomy",
+  "cholecystectomy",
+  "cholecystitis",
+  "cholelithiasis",
+  "hernia",
+  "herniorrhaphy",
+  "cataract",
+  "phacoemulsification",
+  "coronary",
+  "angiogram",
+  "angiography",
+  "angioplasty",
+  "ptca",
+  "hypertension",
+  "hypertensive",
+  "diabetes",
+  "diabetic",
+  "ketoacidosis",
+  "gastroenteritis",
+  "asthma",
+  "sepsis",
+  "septicemia",
+  "stroke",
+  "cerebrovascular",
+  "infarction",
+  "myocardial",
+  "meningitis",
+  "tuberculosis",
+  "leptospirosis",
+  "malaria",
+  "hepatitis",
+  "pancreatitis",
+  "peritonitis",
+  "cellulitis",
+  "pyelonephritis",
+  "bronchitis",
+  "bronchiolitis",
+  "tonsillitis",
+  "myoma",
+  "ectopic",
+  "preeclampsia",
+  "eclampsia",
+  "chemotherapy",
+  "radiotherapy",
+  "delivery",
+  "maternity",
+  "curettage",
+  "hysterectomy",
+  "mastectomy",
+  "thyroidectomy",
+  "hemorrhoidectomy",
+  "tonsillectomy",
+  "prostatectomy",
+  "circumcision",
+  "laparoscopic",
+  "endoscopy",
+  "colonoscopy",
+  "bronchoscopy",
+  "cystoscopy",
+]);
+
+const LINE_ITEM_BILLING_NOISE = new Set([
+  "room",
+  "board",
+  "ward",
+  "suite",
+  "private",
+  "semi",
+  "bed",
+  "nursing",
+  "professional",
+  "doctor",
+  "physician",
+  "surgeon",
+  "anesthesiologist",
+  "supplies",
+  "supply",
+  "central",
+  "csr",
+  "pharmacy",
+  "drugs",
+  "drug",
+  "medicine",
+  "medicines",
+  "medication",
+  "medications",
+  "laboratory",
+  "lab",
+  "diagnostic",
+  "diagnostics",
+  "radiology",
+  "imaging",
+  "operating",
+  "emergency",
+  "outpatient",
+  "inpatient",
+  "miscellaneous",
+  "misc",
+  "fee",
+  "fees",
+  "charge",
+  "charges",
+  "tablet",
+  "tablets",
+  "capsule",
+  "capsules",
+  "vial",
+  "vials",
+  "ampule",
+  "ampules",
+  "bottle",
+  "bottles",
+  "syrup",
+  "solution",
+  "saline",
+  "pnss",
+  "plain",
+  "sterile",
+  "disposable",
+  "glove",
+  "gloves",
+  "syringe",
+  "syringes",
+  "needle",
+  "needles",
+  "gauze",
+  "tape",
+  "cotton",
+  "alcohol",
+  "bandage",
+  "plaster",
+  "fluid",
+  "fluids",
+  "tubing",
+  "tube",
+  "kit",
+  "tray",
+  "pack",
+  "box",
+  "pcs",
+  "piece",
+  "pieces",
+  "oxygen",
+  "cannula",
+  "infusion",
+  "catheter",
+  "drape",
+  "gown",
+  "suture",
+  "paracetamol",
+  "ceftriaxone",
+  "omeprazole",
+  "tramadol",
+  "ketorolac",
+  "metoclopramide",
+  "cbc",
+  "urinalysis",
+  "fecalysis",
+  "xray",
+  "x-ray",
+  "ecg",
+  "ultrasound",
+  "scan",
+  "mri",
+  "panel",
+  "test",
+  "screen",
+  "profile",
+  "deposit",
+  "payment",
+  "payments",
+  "cash",
+  "hmo",
+  "discount",
+  "senior",
+  "pwd",
+  "citizen",
+  "philhealth",
+  "vat",
+  "exempt",
+  "subtotal",
+  "balance",
+  "less",
+  "main",
+  "dept",
+  "department",
+  "service",
+  "services",
+  "use",
+  "usage",
+  "per",
+  "day",
+  "days",
+  "hour",
+  "hours",
+  "stat",
+  "admin",
+  "administration",
+  "item",
+  "items",
+  "unit",
+  "units",
+  "general",
+  "standard",
+  "routine",
+  "regular",
+  "basic",
+  "bill",
+  "statement",
+  "account",
+]);
+
+const MODIFIER_APPROACH_TOKENS = new Set([
+  "laparoscopic",
+  "endoscopic",
+  "percutaneous",
+  "transabdominal",
+  "transvaginal",
+  "diagnostic",
+  "therapeutic",
+  "closed",
+  "simple",
+  "radical",
+  "partial",
+  "complete",
+  "unilateral",
+  "community-acquired",
+  "hospital-acquired",
+]);
+
+function expandClinicalTermVariants(term: string): string[] {
+  const lower = term.toLowerCase().trim();
+  if (!lower) return [];
+  if (CLINICAL_SPELLING_VARIANTS[lower]) {
+    return CLINICAL_SPELLING_VARIANTS[lower];
+  }
+  const expanded = new Set<string>([lower]);
+  for (const [variant, replacements] of Object.entries(
+    CLINICAL_SPELLING_VARIANTS
+  )) {
+    if (lower.includes(variant)) {
+      for (const rep of replacements) {
+        expanded.add(lower.replace(variant, rep));
+      }
+    }
+  }
+  return Array.from(expanded);
+}
+
+function extractEmbeddedCaseCodes(text?: string | null): string[] {
+  if (!text || !text.trim()) return [];
+  const found: string[] = [];
+
+  // Explicit dotted ICD-10 codes (e.g. A01.0, J18.9, O82.0)
+  for (const m of text.matchAll(/\b([A-Za-z]\d{2}\.\d[A-Za-z0-9]?)\b/g)) {
+    found.push(m[1]);
+  }
+
+  // Explicit prefixed codes (e.g. "RVS 44950", "ICD-10: A010", "ICD 10: J18.9")
+  for (const m of text.matchAll(
+    /\b(?:RVS|ICD(?:-?\s*10(?:-?CM)?)?|CASE\s*RATE)\s*(?:CODE)?\s*[:#-]?\s*([A-Za-z]\d{2}(?:\.?[A-Za-z0-9]{1,3})?|\d{5})\b/gi
+  )) {
+    found.push(m[1]);
+  }
+
+  return normalizeCaseCodeCandidates(found);
+}
+
+function extractClinicalPhrases(
+  diagnosisText?: string | null,
+  maxPhrases = 3
+): string[] {
+  if (!diagnosisText || !diagnosisText.trim()) return [];
+  const segments = diagnosisText
+    .split(/[,;/\n—–()]+|\s+-\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const phrases: string[] = [];
+  const seen = new Set<string>();
+
+  for (const segment of segments) {
+    const words = segment
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, " ")
+      .split(/\s+/)
+      .map((w) => w.trim())
+      .filter((w) => w.length >= 2 && !/^\d+$/.test(w));
+
+    // Trim leading/trailing pure stopwords (e.g. "Acute Typhoid fever" -> "typhoid fever")
+    let start = 0;
+    let end = words.length;
+    while (start < end && CLINICAL_STOPWORDS.has(words[start])) start++;
+    while (end > start && CLINICAL_STOPWORDS.has(words[end - 1])) end--;
+
+    const trimmed = words.slice(start, end);
+    if (trimmed.length < 2 || trimmed.length > 5) continue;
+
+    // Require at least one non-stopword clinical term
+    const hasClinicalWord = trimmed.some(
+      (w) => w.length >= 3 && !CLINICAL_STOPWORDS.has(w)
+    );
+    if (!hasClinicalWord) continue;
+
+    const basePhrase = trimmed.join(" ");
+    for (const variant of expandClinicalTermVariants(basePhrase)) {
+      if (!seen.has(variant)) {
+        seen.add(variant);
+        phrases.push(variant);
+      }
+    }
+    if (phrases.length >= maxPhrases) break;
+  }
+
+  return phrases.slice(0, maxPhrases);
+}
 
 export function extractClinicalSearchTokens(
   diagnosisText?: string | null,
@@ -798,106 +1585,347 @@ export function extractClinicalSearchTokens(
     .replace(/[^a-z0-9\s-]/g, " ")
     .split(/\s+/)
     .map((t) => t.trim())
-    .filter((t) => t.length >= 3 && !CLINICAL_STOPWORDS.has(t));
+    .filter(
+      (t) =>
+        t.length >= 3 &&
+        !/^\d+$/.test(t) &&
+        !CLINICAL_STOPWORDS.has(t)
+    );
 
-  return Array.from(new Set(rawTokens)).slice(0, maxTokens);
+  const specificTokens: string[] = [];
+  const broadTokens: string[] = [];
+  for (const token of rawTokens) {
+    if (BROAD_CLINICAL_TOKENS.has(token)) {
+      broadTokens.push(token);
+    } else {
+      specificTokens.push(token);
+    }
+  }
+
+  const chosen = specificTokens.length > 0 ? specificTokens : broadTokens;
+  return Array.from(new Set(chosen)).slice(0, maxTokens);
+}
+
+/**
+ * Extracts high-signal clinical/procedure tokens from SOA line-item descriptions
+ * when explicit codes and diagnosis text are missing or return no catalog rows.
+ */
+export function extractLineItemClinicalTokens(
+  descriptions?: ReadonlyArray<string | null | undefined>,
+  maxTokens = 6
+): string[] {
+  if (!Array.isArray(descriptions) || descriptions.length === 0) return [];
+
+  const highSignal: string[] = [];
+  const secondary: string[] = [];
+
+  for (const rawDesc of descriptions) {
+    if (typeof rawDesc !== "string") continue;
+    const trimmed = rawDesc.trim();
+    if (!trimmed) continue;
+    // Skip obvious SOA credit/summary rows
+    if (
+      /^\s*(?:less\s*:|subtotal|grand\s+total|total\s+(?:charges|hospital|deductions|bill)|balance\s+due|net\s+(?:payable|balance))/i.test(
+        trimmed
+      )
+    ) {
+      continue;
+    }
+
+    const words = trimmed
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, " ")
+      .split(/\s+/)
+      .map((w) => w.trim())
+      .filter(
+        (w) =>
+          w.length >= 3 &&
+          !/^\d+$/.test(w) &&
+          !/^\d+(?:mg|mcg|ml|cc|g|kg|iu|meq|mm|cm|fr|ga|hrs?)$/.test(w)
+      );
+
+    for (const word of words) {
+      if (
+        HIGH_SIGNAL_CLINICAL_TERMS.has(word) ||
+        (word.length >= 7 && LINE_ITEM_PROCEDURE_SUFFIX.test(word))
+      ) {
+        for (const variant of expandClinicalTermVariants(word)) {
+          highSignal.push(variant);
+        }
+        continue;
+      }
+
+      if (
+        !CLINICAL_STOPWORDS.has(word) &&
+        !BROAD_CLINICAL_TOKENS.has(word) &&
+        !LINE_ITEM_BILLING_NOISE.has(word) &&
+        word.length >= 5
+      ) {
+        for (const variant of expandClinicalTermVariants(word)) {
+          secondary.push(variant);
+        }
+      }
+    }
+  }
+
+  const prioritized = highSignal.length > 0 ? highSignal : secondary;
+  return Array.from(new Set(prioritized)).slice(0, maxTokens);
+}
+
+function prioritizeTokensForTargetedSearch(tokens: string[]): string[] {
+  const expanded: string[] = [];
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    for (const variant of expandClinicalTermVariants(token)) {
+      if (!seen.has(variant)) {
+        seen.add(variant);
+        expanded.push(variant);
+      }
+    }
+  }
+
+  return expanded.sort((a, b) => {
+    const aMod = MODIFIER_APPROACH_TOKENS.has(a) ? 1 : 0;
+    const bMod = MODIFIER_APPROACH_TOKENS.has(b) ? 1 : 0;
+    if (aMod !== bMod) return aMod - bMod;
+    const aHigh =
+      HIGH_SIGNAL_CLINICAL_TERMS.has(a) || LINE_ITEM_PROCEDURE_SUFFIX.test(a)
+        ? 0
+        : 1;
+    const bHigh =
+      HIGH_SIGNAL_CLINICAL_TERMS.has(b) || LINE_ITEM_PROCEDURE_SUFFIX.test(b)
+        ? 0
+        : 1;
+    if (aHigh !== bHigh) return aHigh - bHigh;
+    return b.length - a.length;
+  });
 }
 
 export interface CandidatePackageLookupOptions {
   codes?: string[];
   diagnosisText?: string | null;
   limit?: number;
+  serviceDate?: string | null;
+  lineItemDescriptions?: string[];
 }
 
 /**
  * Targeted candidate loader for OCR, Audit Studio, Negotiation Brief, Copilot,
- * and Circular Compiler. Queries only matching `case_code`s and clinical
- * `procedure_keyword` tokens (capped at `limit`), avoiding Supabase's 1,000-row
- * PostgREST cap on 9,000+ row ACR catalogs.
+ * and Circular Compiler. Queries only matching `case_code`s and prioritized
+ * clinical phrases/tokens (capped at `limit`), avoiding Supabase's 1,000-row
+ * PostgREST cap on 9,000+ row ACR catalogs and broad-token truncation.
  */
 export async function loadCandidatePackagesForBill(
   supabase: SupabaseClient<Database>,
   options: CandidatePackageLookupOptions = {}
 ): Promise<PackageCatalogResult> {
   const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
-  const uniqueCodes = Array.from(
-    new Set(
-      (options.codes ?? [])
-        .map((c) => String(c || "").trim().toUpperCase())
-        .filter(Boolean)
-    )
+  const activeServiceDate = normalizeServiceDate(options.serviceDate);
+
+  const embeddedDiagnosisCodes = extractEmbeddedCaseCodes(options.diagnosisText);
+  const uniqueCodes = normalizeCaseCodeCandidates([
+    ...(options.codes ?? []),
+    ...embeddedDiagnosisCodes,
+  ]);
+  const diagnosisPhrases = extractClinicalPhrases(options.diagnosisText);
+  const diagnosisTokens = prioritizeTokensForTargetedSearch(
+    extractClinicalSearchTokens(options.diagnosisText)
   );
-  const tokens = extractClinicalSearchTokens(options.diagnosisText);
 
   const rowMap = new Map<string, PackageRow>();
   let firstError: string | null = null;
+  let ranTargetedQuery = false;
 
-  const queries: Promise<void>[] = [];
+  const executeBoundedQuery = async (
+    orClause: string | null,
+    queryLimit: number,
+    dateFilter: string | null
+  ): Promise<{
+    rows: PackageRow[];
+    error: string | null;
+    usedDateFilter: boolean;
+  }> => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let query: any = supabase.from("philhealth_packages").select("*");
+    let usedDateFilter = false;
+
+    if (dateFilter && typeof query.lte === "function") {
+      query = query.lte("effective_from", dateFilter);
+      usedDateFilter = true;
+    }
+
+    if (
+      dateFilter &&
+      typeof query.or === "function" &&
+      (usedDateFilter || typeof query.order === "function")
+    ) {
+      const next = query.or(
+        `effective_to.is.null,effective_to.gte.${dateFilter}`
+      );
+      if (
+        next &&
+        (orClause
+          ? typeof next.or === "function"
+          : typeof next.limit === "function")
+      ) {
+        query = next;
+        usedDateFilter = true;
+      }
+    }
+
+    if (orClause) {
+      query = query.or(orClause);
+    }
+
+    if (typeof query.order === "function") {
+      query = query.order("effective_from", { ascending: false });
+    }
+
+    const { data, error } = await query.limit(queryLimit);
+    if (error) {
+      return { rows: [], error: error.message, usedDateFilter };
+    }
+    return {
+      rows: (data ?? []) as PackageRow[],
+      error: null,
+      usedDateFilter,
+    };
+  };
+
+  const runBoundedQuery = async (
+    orClause: string | null,
+    queryLimit: number,
+    errorPrefix: string
+  ): Promise<void> => {
+    let result = await executeBoundedQuery(
+      orClause,
+      queryLimit,
+      activeServiceDate
+    );
+
+    // Fall back cleanly if the admission date predates all seeded rows
+    if (!result.error && result.usedDateFilter && result.rows.length === 0) {
+      result = await executeBoundedQuery(orClause, queryLimit, null);
+    }
+
+    if (result.error) {
+      if (!firstError) {
+        firstError = `${errorPrefix}: ${result.error}`;
+      }
+      return;
+    }
+
+    for (const row of result.rows) {
+      rowMap.set(row.id, row);
+    }
+  };
+
+  const runCodeQuery = async (codes: string[]): Promise<void> => {
+    if (codes.length === 0) return;
+    const { data, error } = await supabase
+      .from("philhealth_packages")
+      .select("*")
+      .in("case_code", codes);
+    if (error) {
+      if (!firstError) {
+        firstError = `Could not load PhilHealth packages by code: ${error.message}`;
+      }
+      return;
+    }
+    for (const row of (data ?? []) as PackageRow[]) {
+      rowMap.set(row.id, row);
+    }
+  };
+
+  const primaryQueries: Promise<void>[] = [];
 
   if (uniqueCodes.length > 0) {
-    queries.push(
-      (async () => {
-        const { data, error } = await supabase
-          .from("philhealth_packages")
-          .select("*")
-          .in("case_code", uniqueCodes);
-        if (error && !firstError) {
-          firstError = `Could not load PhilHealth packages by code: ${error.message}`;
-          return;
-        }
-        for (const row of (data ?? []) as PackageRow[]) {
-          rowMap.set(row.id, row);
-        }
-      })()
-    );
+    ranTargetedQuery = true;
+    primaryQueries.push(runCodeQuery(uniqueCodes));
   }
 
-  if (tokens.length > 0) {
-    const orFilter = tokens
-      .map((token) => `procedure_keyword.ilike.%${sanitizePostgrestLike(token)}%`)
+  // 1. Prioritize exact multi-word clinical phrase matches (e.g. "typhoid fever")
+  if (diagnosisPhrases.length > 0) {
+    const phraseOr = diagnosisPhrases
+      .map(
+        (phrase) => `procedure_keyword.ilike.%${sanitizePostgrestLike(phrase)}%`
+      )
       .filter((clause) => !clause.endsWith("%%"))
       .join(",");
 
-    if (orFilter) {
-      queries.push(
-        (async () => {
-          const { data, error } = await supabase
-            .from("philhealth_packages")
-            .select("*")
-            .or(orFilter)
-            .limit(limit);
-          if (error && !firstError) {
-            firstError = `Could not search PhilHealth packages by diagnosis: ${error.message}`;
-            return;
-          }
-          for (const row of (data ?? []) as PackageRow[]) {
-            rowMap.set(row.id, row);
-          }
-        })()
+    if (phraseOr) {
+      ranTargetedQuery = true;
+      primaryQueries.push(
+        runBoundedQuery(
+          phraseOr,
+          limit,
+          "Could not search PhilHealth packages by diagnosis phrase"
+        )
       );
     }
   }
 
-  // Fallback when neither codes nor diagnosis tokens exist: fetch a bounded active slice
-  if (queries.length === 0) {
-    queries.push(
-      (async () => {
-        const { data, error } = await supabase
-          .from("philhealth_packages")
-          .select("*")
-          .limit(limit);
-        if (error && !firstError) {
-          firstError = `Could not load PhilHealth packages: ${error.message}`;
-          return;
-        }
-        for (const row of (data ?? []) as PackageRow[]) {
-          rowMap.set(row.id, row);
-        }
-      })()
-    );
+  // 2. Run dedicated per-token queries for top high-specificity clinical tokens
+  //    so one broad term never crowds out a specific clinical match.
+  if (diagnosisTokens.length > 0) {
+    const targetedTokens = diagnosisTokens.slice(0, 4);
+    for (const token of targetedTokens) {
+      const safe = sanitizePostgrestLike(token);
+      if (!safe) continue;
+      ranTargetedQuery = true;
+      primaryQueries.push(
+        runBoundedQuery(
+          `procedure_keyword.ilike.%${safe}%`,
+          limit,
+          "Could not search PhilHealth packages by diagnosis"
+        )
+      );
+    }
   }
 
-  await Promise.all(queries);
+  await Promise.all(primaryQueries);
+
+  // 3. Line-item clinical fallback when codes & diagnosisText are missing or matched nothing
+  if (
+    rowMap.size === 0 &&
+    Array.isArray(options.lineItemDescriptions) &&
+    options.lineItemDescriptions.length > 0
+  ) {
+    const lineItemCodes = normalizeCaseCodeCandidates(
+      options.lineItemDescriptions.flatMap((desc) =>
+        extractEmbeddedCaseCodes(desc)
+      )
+    );
+    const lineItemTokens = prioritizeTokensForTargetedSearch(
+      extractLineItemClinicalTokens(options.lineItemDescriptions)
+    ).slice(0, 4);
+
+    const lineItemQueries: Promise<void>[] = [];
+    if (lineItemCodes.length > 0) {
+      ranTargetedQuery = true;
+      lineItemQueries.push(runCodeQuery(lineItemCodes));
+    }
+    for (const token of lineItemTokens) {
+      const safe = sanitizePostgrestLike(token);
+      if (!safe) continue;
+      ranTargetedQuery = true;
+      lineItemQueries.push(
+        runBoundedQuery(
+          `procedure_keyword.ilike.%${safe}%`,
+          limit,
+          "Could not search PhilHealth packages by line item"
+        )
+      );
+    }
+    if (lineItemQueries.length > 0) {
+      await Promise.all(lineItemQueries);
+    }
+  }
+
+  // 4. Final fallback only when no targeted code/diagnosis/line-item signal existed
+  if (!ranTargetedQuery) {
+    await runBoundedQuery(null, limit, "Could not load PhilHealth packages");
+  }
 
   if (firstError && rowMap.size === 0) {
     return {
@@ -911,7 +1939,7 @@ export async function loadCandidatePackagesForBill(
 
   const [aliasesByPackage, { statutoryRule, statutoryRules }] = await Promise.all([
     loadScopedAliases(supabase, candidateIds),
-    loadStatutoryRulesTable(supabase),
+    loadStatutoryRulesTable(supabase, options.serviceDate ?? undefined),
   ]);
 
   return {
