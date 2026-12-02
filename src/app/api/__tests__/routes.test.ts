@@ -2,14 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const mockGetUser = vi.fn();
+const mockExchangeCodeForSession = vi.fn();
 const mockFrom = vi.fn();
 const mockStorageRemove = vi.fn();
 const mockExtractMultiPageBillWithGemini = vi.fn();
 const mockLoadCandidatePackagesForBill = vi.fn();
+const mockCookieGet = vi.fn();
+const mockCookieSet = vi.fn();
+const mockCookieGetAll = vi.fn(() => []);
 
 const mockSupabaseClient = {
   auth: {
     getUser: mockGetUser,
+    exchangeCodeForSession: mockExchangeCodeForSession,
   },
   from: mockFrom,
   storage: {
@@ -21,6 +26,18 @@ const mockSupabaseClient = {
 };
 
 const mockCreateClient = vi.fn(async () => mockSupabaseClient);
+
+vi.mock("next/headers", () => ({
+  cookies: vi.fn(async () => ({
+    get: mockCookieGet,
+    set: mockCookieSet,
+    getAll: mockCookieGetAll,
+  })),
+}));
+
+vi.mock("@supabase/ssr", () => ({
+  createServerClient: vi.fn(() => mockSupabaseClient),
+}));
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: mockCreateClient,
@@ -366,5 +383,49 @@ describe("API Route Auth, Role & Validation Gates", () => {
     const overrideJson = await overrideRes.json();
     expect(overrideJson.audit.statutory_discount_type).toBe("regular");
     expect(overrideJson.audit.facility_ownership).toBe("government");
+  });
+
+  it("recovers gracefully in /auth/callback when PKCE verifier is missing but session already exists, or shows clean message otherwise", async () => {
+    const { GET: getAuthCallback } = await import(
+      "@/app/auth/callback/route"
+    );
+
+    mockCookieGet.mockImplementation((name: string) =>
+      name === "billlens_auth_next" ? { value: "/audits" } : undefined
+    );
+    mockExchangeCodeForSession.mockResolvedValue({
+      data: { user: null, session: null },
+      error: { message: "PKCE code verifier not found in storage" },
+    });
+
+    // Case 1: Another tab already completed sign-in -> session exists -> redirect cleanly to /audits
+    mockGetUser.mockResolvedValueOnce({
+      data: { user: { id: "user-already-signed-in" } },
+    });
+    const recoveredRes = await getAuthCallback(
+      new NextRequest("http://localhost:3000/auth/callback?code=stale-code")
+    );
+    expect(recoveredRes.status).toBe(307);
+    expect(recoveredRes.headers.get("location")).toBe(
+      "http://localhost:3000/audits"
+    );
+
+    // Case 2: No active session -> redirect to /auth with clean user-friendly message (no raw PKCE error)
+    mockGetUser.mockResolvedValueOnce({
+      data: { user: null },
+    });
+    const failedRes = await getAuthCallback(
+      new NextRequest("http://localhost:3000/auth/callback?code=expired-code")
+    );
+    expect(failedRes.status).toBe(307);
+    const location = failedRes.headers.get("location") ?? "";
+    expect(location).toContain("/auth?error=auth_exchange_failed");
+    expect(location).toContain(
+      encodeURIComponent(
+        "Your sign-in session expired or was completed in another tab. Please try signing in again."
+      )
+    );
+    expect(location).not.toContain("PKCE");
+    expect(location).not.toContain("verifier");
   });
 });

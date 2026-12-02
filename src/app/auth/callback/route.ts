@@ -231,9 +231,23 @@ export async function GET(request: Request) {
       return redirectResponse;
     }
 
+    // Graceful PKCE recovery: if another tab already completed sign-in and consumed
+    // the PKCE verifier cookie, `exchangeCodeForSession` fails even though a valid
+    // session already exists in cookies. Check `getUser()` before surfacing an error.
+    try {
+      const {
+        data: { user: existingSessionUser },
+      } = await supabase.auth.getUser();
+      if (existingSessionUser) {
+        return redirectResponse;
+      }
+    } catch {
+      // Fall through to clean user-friendly error redirect
+    }
+
     return NextResponse.redirect(
       `${redirectBase}/auth?error=auth_exchange_failed&message=${encodeURIComponent(
-        error?.message || "Failed to exchange OAuth code for session."
+        "Your sign-in session expired or was completed in another tab. Please try signing in again."
       )}`
     );
   }

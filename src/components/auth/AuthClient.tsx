@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -88,6 +88,8 @@ export function AuthClient({
   const [fullName, setFullName] = useState("");
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(false);
+  const isSubmitting = loading || oauthLoading;
+  const submitLockRef = useRef(false);
   const [lockedUntilMs, setLockedUntilMs] = useState<number | null>(null);
   const [lockoutSeconds, setLockoutSeconds] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(initialError);
@@ -143,24 +145,74 @@ export function AuthClient({
     }
     void hydrateAuth();
 
+    const resolveDestination = () => {
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        const next = params.get("next");
+        if (next && next.startsWith("/") && !next.startsWith("//")) {
+          return next;
+        }
+      }
+      return "/scanner";
+    };
+
+    const isRecoveryFlow = () =>
+      initialView === "reset" ||
+      (typeof window !== "undefined" &&
+        new URLSearchParams(window.location.search).get("recovery") === "1");
+
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
-      if (isMounted) {
-        if (event === "PASSWORD_RECOVERY") {
-          setAuthView("reset");
-        }
-        const user = session?.user ?? null;
-        setCurrentUser(user);
-        void loadProfileDefaults(user);
+      if (!isMounted) return;
+      if (event === "PASSWORD_RECOVERY") {
+        setAuthView("reset");
       }
+      const user = session?.user ?? null;
+      if (
+        event === "SIGNED_IN" &&
+        user &&
+        !initialUser &&
+        !isRecoveryFlow()
+      ) {
+        window.location.assign(resolveDestination());
+        return;
+      }
+      setCurrentUser(user);
+      void loadProfileDefaults(user);
     });
+
+    const handleTabResume = async () => {
+      if (
+        !isMounted ||
+        initialUser ||
+        isRecoveryFlow() ||
+        (typeof document !== "undefined" && document.visibilityState === "hidden")
+      ) {
+        return;
+      }
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.user && isMounted) {
+          window.location.assign(resolveDestination());
+        }
+      } catch {
+        // Ignore transient session check errors
+      }
+    };
+
+    window.addEventListener("focus", handleTabResume);
+    document.addEventListener("visibilitychange", handleTabResume);
 
     return () => {
       isMounted = false;
       subscription.unsubscribe();
+      window.removeEventListener("focus", handleTabResume);
+      document.removeEventListener("visibilitychange", handleTabResume);
     };
-  }, [initialUser]);
+  }, [initialUser, initialView]);
 
   const syncLockoutForEmail = (targetEmail: string) => {
     const normalized = targetEmail.trim().toLowerCase();
@@ -248,6 +300,8 @@ export function AuthClient({
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || isSubmitting) return;
+    submitLockRef.current = true;
     setLoading(true);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -290,6 +344,7 @@ export function AuthClient({
         setSuccessMessage(
           "Confirmation link sent! Please check your email inbox to activate your account."
         );
+        submitLockRef.current = false;
         setLoading(false);
       } else {
         const res = await fetch("/api/auth/signin", {
@@ -316,6 +371,7 @@ export function AuthClient({
             setLockoutSeconds(payload.retryAfterSeconds);
           }
           setErrorMessage(payload.error || "Invalid email or password.");
+          submitLockRef.current = false;
           setLoading(false);
           return;
         }
@@ -330,6 +386,7 @@ export function AuthClient({
       const message =
         err instanceof Error ? err.message : "Authentication error.";
       setErrorMessage(message);
+      submitLockRef.current = false;
       setLoading(false);
     }
   };
@@ -416,6 +473,8 @@ export function AuthClient({
   };
 
   const handleGoogleSignIn = async () => {
+    if (submitLockRef.current || isSubmitting) return;
+    submitLockRef.current = true;
     setOauthLoading(true);
     setErrorMessage(null);
 
@@ -456,6 +515,7 @@ export function AuthClient({
       const message =
         err instanceof Error ? err.message : "Google sign-in failed.";
       setErrorMessage(message);
+      submitLockRef.current = false;
       setOauthLoading(false);
     }
   };
@@ -1094,7 +1154,7 @@ export function AuthClient({
 
               <Button
                 type="submit"
-                disabled={loading || (!isSignUp && lockoutSeconds > 0)}
+                disabled={isSubmitting || (!isSignUp && lockoutSeconds > 0)}
                 className="w-full h-10 sm:h-11 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold shadow-xs mt-1 text-xs sm:text-sm"
               >
                 {loading ? (
@@ -1122,7 +1182,7 @@ export function AuthClient({
               type="button"
               variant="outline"
               onClick={handleGoogleSignIn}
-              disabled={oauthLoading}
+              disabled={isSubmitting}
               className="w-full h-10 sm:h-11 border-slate-200/80 bg-white/60 hover:bg-white/85 text-slate-800 font-semibold rounded-full shadow-2xs text-xs sm:text-sm"
             >
               <svg className="w-4 h-4 mr-2" viewBox="0 0 24 24" aria-hidden="true">
