@@ -51,7 +51,7 @@
 
 ## Overview
 
-**BillLens PH** translates complex Philippine hospital Itemized Statements of Account (ISAs) and Statements of Account (SOAs) into transparent, line-by-line financial audits using a **Hybrid Neuro-Symbolic Architecture**—Google Gemini Vision handles perception while deterministic TypeScript rules handle every peso of math (verified by **59 automated Vitest tests**).
+**BillLens PH** translates complex Philippine hospital Itemized Statements of Account (ISAs) and Statements of Account (SOAs) into transparent, line-by-line financial audits using a **Hybrid Neuro-Symbolic Architecture**—Google Gemini Vision handles perception while deterministic TypeScript rules handle every peso of math (verified by **82 automated Vitest tests**).
 
 - **PhilHealth Case Rate Verification:** Cross-references procedures and diagnoses against **8,900+ verified official PhilHealth All-Case-Rates (ACR)** packages (Annex A ICD-10 + Annex B RVS), including **Circular 2024-0037** (+50% ACR) tariff updates, historical pre-2025 circular time travel, and explicit HCI/PF splits.
 - **Anti-Unbundling Enforcement:** Flags routine operating room supplies, basic packs, and standard medications that are prohibited from separate out-of-pocket billing when bundled into a claimed case rate.
@@ -139,21 +139,27 @@ Detailed technical, security, setup, and Philippine healthcare reference guides 
 
 ```text
 BillLensPH/
+├── data/                                   # Official PhilHealth Annex A & B PDFs and parsed CSVs
 ├── docs/                                   # Architecture walkthrough, glossary, Q&A, setup, ACR plan & status
 ├── public/                                 # Brand logos, screenshots, Billy assets & icons
-├── supabase/migrations/                    # Reproducible SQL migrations (001–011) & PhilHealth ACR seed data
 ├── scripts/
 │   ├── import-acr-bulk.mjs                 # Deterministic 500-row batch PhilHealth ACR CSV/JSON importer
 │   ├── parse-acr-pdf.py                    # Official PhilHealth Annex A & B PDF parser (pdfplumber)
 │   ├── cleanup-unverified-ai.mjs           # Catalog audit & unverified AI row cleanup CLI
 │   └── seed-packages.mjs                   # Baseline 18-package PhilHealth ACR seed script
+├── supabase/
+│   ├── migrations/                         # Reproducible SQL migrations (001–011)
+│   ├── seeds/                              # PhilHealth ACR seed SQL datasets
+│   └── seed_circular_2024_0037.sql         # Circular 2024-0037 (+50% ACR) seed script
 └── src/
     ├── app/
     │   ├── (auth)/auth/page.tsx            # Server entry for Sign In / Create Account & Profile defaults
     │   ├── api/
+    │   │   ├── __tests__/routes.test.ts    # Vitest API route auth, role, OCR & validation tests
     │   │   ├── audit/ocr/route.ts          # Multimodal Gemini Vision OCR, 422 bill gate & audit engine
     │   │   ├── audit/[id]/route.ts         # Ownership-verified audit & Storage deletion endpoint
     │   │   ├── audit/chat/route.ts         # Taglish Billy streaming chat with <untrusted_bill_data> guards
+    │   │   ├── auth/signin/route.ts        # Email/password sign-in API handler
     │   │   ├── rates/route.ts              # Server-side paginated ACR catalog API (GET/POST)
     │   │   ├── rates/compile/route.ts      # Admin Circular Compiler PDF diff endpoint
     │   │   └── rates/publish/route.ts      # Admin atomic circular version-chaining publisher
@@ -162,29 +168,34 @@ BillLensPH/
     │   │   └── [id]/                       # Audit Studio & printable A4 Negotiation Brief routes
     │   ├── auth/callback/route.ts          # Supabase OAuth PKCE callback handler
     │   ├── chatbot/page.tsx                # Full-screen AI Chatbot ("Billy") view
+    │   ├── copilot/page.tsx                # Copilot redirect / entry view
     │   ├── rates/page.tsx                  # PhilHealth ACR directory & circular manager
     │   ├── scanner/page.tsx                # Scan Hub ingestion & staging controller
     │   ├── globals.css                     # Tailwind CSS v4, print A4 rules & reduced-motion animations
     │   ├── layout.tsx                      # Root layout (Header + MobileContainer + BottomNav + AppProviders)
     │   └── page.tsx                        # Server entry for Home landing view
     ├── components/
-    │   ├── audit/                          # AuditLineItemRow, AuditParametersModal, AuditSkeletons,
-    │   │                                   # AuditCopilotDrawer, NegotiationBriefDocument, OverrideModal,
-    │   │                                   # SideBySideBillViewer, TrafficLight
+    │   ├── audit/                          # AuditChatbotDrawer, AuditCopilotDrawer, AuditLineItemRow,
+    │   │                                   # AuditParametersModal, AuditSkeletons, NegotiationBriefDocument,
+    │   │                                   # OverrideModal, SideBySideBillViewer, TrafficLight
     │   ├── auth/                           # AuthClient (single-screen auth + profile defaults)
     │   ├── home/                           # HomeClient (interactive convex lens hero & inspection tabs)
     │   ├── layout/                         # Header, BottomNav, MobileContainer
     │   ├── providers/                      # AppProviders, ToastProvider, BackgroundScanToast,
     │   │                                   # ScanBackgroundProvider, ChatbotBackgroundProvider
+    │   ├── rates/                          # CircularCompilerModal (admin PDF circular diff & publisher)
     │   ├── scanner/                        # ScannerViewfinder, StatementStagingCard
     │   └── ui/                             # button, badge, card, select-menu
+    ├── data/
+    │   └── philhealth_catalog.json         # Baseline PhilHealth ACR catalog JSON
     ├── lib/
     │   ├── supabase/                       # Browser, Server, Middleware clients & clockSkewFetch
-    │   ├── __tests__/                      # 8 Vitest suites (59 tests: audit math, security, ACR scale, Billy)
+    │   ├── __tests__/                      # 8 Vitest suites (audit math, SOA scenarios, security, ACR, Billy)
     │   ├── auditEngine.ts                  # PhilHealth ACR matching, unbundling & Senior/PWD engine
     │   ├── auditOverrides.ts               # Non-destructive manual override diffing & recalculation
     │   ├── billingClassification.ts        # Billing line & two-tier VAT classification helpers
     │   ├── chatbotPrompt.ts                # Billy Taglish system prompt & indirect prompt-injection guards
+    │   ├── circularCompiler.ts             # PhilHealth circular PDF parser & tariff diff compiler
     │   ├── gemini.ts                       # Gemini Vision extraction, 422 validation & retry helpers
     │   ├── imageCompression.ts             # Client-side canvas downscaler (max 1600px, WebP/JPEG)
     │   ├── itemMatcher.ts                  # ACR inclusion & alias matching
