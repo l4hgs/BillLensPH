@@ -1,25 +1,21 @@
 "use client";
 
 import React from "react";
-import Link from "next/link";
 import {
   Building2,
   Loader2,
   UploadCloud,
   Trash2,
   Check,
-  ArrowRight,
-  Camera,
   Pencil,
   RotateCcw,
 } from "lucide-react";
 import { AuditParametersModal } from "@/components/audit/AuditParametersModal";
-import { formatPHP } from "@/lib/utils";
 import { DEFAULT_ELIGIBILITY_SNAPSHOT } from "@/lib/auditEngine";
 import type {
   PipelineStage,
   AuditEngineResult,
-  StatutoryDiscountType,
+  StatutoryDiscountSelection,
   EligibilitySnapshot,
 } from "@/types/audit";
 
@@ -33,8 +29,8 @@ interface StatementStagingCardProps {
   onResetAll: () => void;
   isSeniorOrPwd?: boolean;
   setIsSeniorOrPwd?: (val: boolean) => void;
-  statutoryDiscountType?: StatutoryDiscountType;
-  setStatutoryDiscountType?: (val: StatutoryDiscountType) => void;
+  statutoryDiscountType?: StatutoryDiscountSelection;
+  setStatutoryDiscountType?: (val: StatutoryDiscountSelection) => void;
   eligibilitySnapshot?: EligibilitySnapshot;
   setEligibilitySnapshot?: (val: EligibilitySnapshot) => void;
   onRunAIOcr?: () => void;
@@ -65,43 +61,52 @@ export function StatementStagingCard({
   ocrAuditResult = null,
 }: StatementStagingCardProps) {
   const [localPrivilege, setLocalPrivilege] =
-    React.useState<StatutoryDiscountType>(isSeniorOrPwd ? "senior" : "regular");
+    React.useState<StatutoryDiscountSelection>(
+      isSeniorOrPwd ? "senior" : "auto"
+    );
   const [showParamsModal, setShowParamsModal] = React.useState<boolean>(false);
   const [localEligibility, setLocalEligibility] =
     React.useState<EligibilitySnapshot>(DEFAULT_ELIGIBILITY_SNAPSHOT);
 
-  const activePrivilege: StatutoryDiscountType =
+  const activePrivilege: StatutoryDiscountSelection =
     statutoryDiscountType ??
     (isSeniorOrPwd
-      ? localPrivilege === "regular"
+      ? localPrivilege === "regular" || localPrivilege === "auto"
         ? "senior"
         : localPrivilege
-      : "regular");
+      : localPrivilege);
 
   const activeEligibility: EligibilitySnapshot =
     eligibilitySnapshot ?? localEligibility;
 
   const handleApplyParams = (
-    nextPrivilege: StatutoryDiscountType,
+    nextPrivilege: StatutoryDiscountSelection,
     nextEligibility: EligibilitySnapshot
   ) => {
     setLocalPrivilege(nextPrivilege);
     setStatutoryDiscountType?.(nextPrivilege);
-    setIsSeniorOrPwd?.(nextPrivilege !== "regular");
+    setIsSeniorOrPwd?.(
+      nextPrivilege === "senior" || nextPrivilege === "pwd"
+    );
     setLocalEligibility(nextEligibility);
     setEligibilitySnapshot?.(nextEligibility);
     setShowParamsModal(false);
   };
+
+  const isTransferring =
+    stage === "completed" || Boolean(ocrAuditResult);
 
   const isBusy =
     stage === "compressing" ||
     stage === "uploading" ||
     stage === "staging_db" ||
     stage === "analyzing_ocr" ||
-    isAnalyzingOcr;
+    isAnalyzingOcr ||
+    isTransferring;
 
-  const activeStepIndex =
-    stage === "compressing"
+  const activeStepIndex = isTransferring
+    ? 3
+    : stage === "compressing"
       ? 0
       : stage === "uploading" || stage === "staging_db"
         ? 1
@@ -129,10 +134,16 @@ export function StatementStagingCard({
         <div className="flex items-center justify-between gap-2 sm:gap-3 text-xs">
           <div className="flex items-center gap-2 font-bold text-slate-900 min-w-0">
             <Loader2 className="w-4 h-4 animate-spin text-[#2563EB] shrink-0" />
-            <span className="leading-snug">{statusMessage || steps[Math.max(0, activeStepIndex)].label}</span>
+            <span className="leading-snug">
+              {isTransferring
+                ? "Audit complete — opening Audit Studio..."
+                : statusMessage || steps[Math.max(0, activeStepIndex)].label}
+            </span>
           </div>
           <span className="text-[10px] sm:text-[11px] font-semibold text-[#2563EB] bg-blue-100/70 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
-            Step {Math.max(1, activeStepIndex + 1)} of 3
+            {isTransferring
+              ? "Opening Studio"
+              : `Step ${Math.max(1, activeStepIndex + 1)} of 3`}
           </span>
         </div>
 
@@ -185,109 +196,7 @@ export function StatementStagingCard({
     return <div className="w-full pt-2">{renderMultiStepProgress()}</div>;
   }
 
-  // View after Gemini AI OCR Analysis has completed (Clean, Full-Width, Non-Bento Layout)
-  if (ocrAuditResult) {
-    const disputedTotal =
-      ocrAuditResult.disputed_overcharge_total +
-      ocrAuditResult.senior_pwd_savings +
-      (ocrAuditResult.case_rate_shortfall ?? 0) +
-      (ocrAuditResult.nbb_savings ?? 0);
-
-    return (
-      <div className="w-full border-t border-slate-200/80 pt-4 sm:pt-5 pb-20 lg:pb-24 space-y-5">
-        {/* Status Header (Editorial, No Decorative Icon Box or Badge) */}
-        <div className="space-y-1">
-          <h3 className="font-extrabold text-base sm:text-lg text-slate-900 tracking-tight">
-            AI OCR &amp; PhilHealth Audit Complete
-          </h3>
-          <p className="text-xs sm:text-sm text-slate-500">
-            Extracted {ocrAuditResult.line_items.length} line items from{" "}
-            <strong className="font-semibold text-slate-900">
-              {ocrAuditResult.hospital_name}
-            </strong>
-            .
-          </p>
-        </div>
-
-        {/* Full-Width Editorial Financial Summary Band (Matches Audit Studio: Only Peso Figures Colored) */}
-        <div className="w-full border-y border-slate-200/80 py-4 sm:py-5">
-          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80">
-            {/* Total Billed */}
-            <div className="pb-3.5 sm:pb-0 sm:pr-6">
-              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                Total Billed
-              </span>
-              <span className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight tabular-nums block mt-1">
-                {formatPHP(ocrAuditResult.gross_total)}
-              </span>
-              <span className="text-xs text-slate-500 mt-1 block">
-                Original hospital statement charge
-              </span>
-            </div>
-
-            {/* Potential Savings / Disputed Overcharges */}
-            <div className="py-3.5 sm:py-0 sm:px-6">
-              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                Disputed Overcharges
-              </span>
-              <span className="text-2xl sm:text-3xl font-black text-amber-700 tracking-tight tabular-nums block mt-1">
-                {formatPHP(disputedTotal)}
-              </span>
-              <span className="text-xs text-slate-500 mt-1 block">
-                {disputedTotal > 0
-                  ? "Overcharges & uncredited discounts"
-                  : "No illegal overcharges detected"}
-              </span>
-            </div>
-
-            {/* Fair Balance Due */}
-            <div className="pt-3.5 sm:pt-0 sm:pl-6">
-              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                Fair Balance Due
-              </span>
-              <span className="text-2xl sm:text-3xl font-black text-emerald-700 tracking-tight tabular-nums block mt-1">
-                {formatPHP(ocrAuditResult.fair_out_of_pocket)}
-              </span>
-              <span className="text-xs text-slate-500 mt-1 block">
-                Lawful out-of-pocket after deductions
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Fixed Action Dock: Open in Audit Studio + Scan Another */}
-        <div className="fixed bottom-[88px] sm:bottom-[94px] lg:bottom-6 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-1.25rem)] max-w-md sm:max-w-2xl lg:max-w-3xl rounded-full bg-white/95 backdrop-blur-md border border-slate-200/80 p-1.5 shadow-[0_10px_30px_-5px_rgba(15,23,42,0.12),0_4px_12px_-2px_rgba(15,23,42,0.05)] flex items-center gap-1.5 sm:gap-2">
-          <Link
-            href={
-              ocrAuditResult.audit_id.startsWith("audit-")
-                ? "/audits"
-                : `/audits/${ocrAuditResult.audit_id}`
-            }
-            className="flex-1 min-w-0"
-          >
-            <button
-              type="button"
-              className="w-full min-h-[46px] sm:min-h-[50px] px-4 sm:px-6 lg:px-8 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-extrabold text-xs sm:text-sm lg:text-base shadow-md shadow-blue-500/25 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 transition-all flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
-            >
-              <span className="whitespace-nowrap">Open in Audit Studio</span>
-              <ArrowRight className="w-4 h-4 shrink-0" />
-            </button>
-          </Link>
-
-          <button
-            type="button"
-            onClick={onResetAll}
-            className="shrink-0 min-h-[44px] px-3 sm:px-4 rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 font-semibold text-xs sm:text-sm transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 whitespace-nowrap"
-          >
-            <Camera className="w-4 h-4 text-slate-400 shrink-0" />
-            <span>Scan Another</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Pre-upload or In-Progress Staging Section (Clean, Full-Width, Non-Bento Layout)
+  // Pre-upload, In-Progress, or Redirecting Staging Section (no abrupt financial summary flash)
   return (
     <div className="w-full border-t border-slate-200/80 pt-4 sm:pt-5 pb-20 lg:pb-24 space-y-4">
       {/* Hospital Name (Optional) */}
@@ -321,11 +230,13 @@ export function StatementStagingCard({
           <span className="whitespace-nowrap">
             Privilege:{" "}
             <strong className="font-semibold text-slate-900">
-              {activePrivilege === "senior"
-                ? "Senior (60+)"
-                : activePrivilege === "pwd"
-                  ? "PWD (RA 10754)"
-                  : "Regular"}
+              {activePrivilege === "auto"
+                ? "Auto"
+                : activePrivilege === "senior"
+                  ? "Senior (60+)"
+                  : activePrivilege === "pwd"
+                    ? "PWD (RA 10754)"
+                    : "Regular"}
             </strong>
           </span>
           <span className="text-slate-400" aria-hidden="true">
@@ -351,7 +262,9 @@ export function StatementStagingCard({
             <strong className="font-semibold text-slate-900">
               {activeEligibility.facility_ownership === "government"
                 ? "Government"
-                : "Private"}
+                : activeEligibility.facility_ownership === "private"
+                  ? "Private"
+                  : "Auto"}
             </strong>
           </span>
           <span className="text-slate-400" aria-hidden="true">
@@ -413,7 +326,9 @@ export function StatementStagingCard({
           {isBusy ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-              <span className="whitespace-nowrap">Processing...</span>
+              <span className="whitespace-nowrap">
+                {isTransferring ? "Opening Audit Studio..." : "Processing..."}
+              </span>
             </>
           ) : hasError ? (
             <>

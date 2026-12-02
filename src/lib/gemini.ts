@@ -11,6 +11,84 @@ import {
   round2,
   type SoaCreditKind,
 } from "./billingClassification";
+import { normalizeServiceDate } from "./packageCatalog";
+
+/**
+ * Extracts a patient's age in years from Philippine SOA header strings such as
+ * `"Arazo, Edna C. 54/F"`, `"Dela Cruz, Juan 68/M"`, `"Age: 54"`, or `"54 y/o"`.
+ * Guards against dates (e.g. `10/20/2020`) by requiring explicit sex or age units.
+ */
+export function parsePatientAge(text?: string | null): number | undefined {
+  if (!text || typeof text !== "string") return undefined;
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+
+  // Match "54/F", "54 / M", "(54/F)", "54F", "54M" (not preceded by a slash/digit like "10/20/F")
+  const ageSexMatch =
+    /(?:^|[\s,(:-])(\d{1,3})\s*\/\s*(?:f|m|female|male)\b/i.exec(trimmed) ||
+    /(?:^|[\s,(:-])(\d{1,3})\s*(?:y\/?o|yrs?\.?(?:\s*old)?|years?(?:\s*old)?)\b/i.exec(
+      trimmed
+    ) ||
+    /\bage\s*[:#\-]?\s*(\d{1,3})\b/i.exec(trimmed);
+
+  if (!ageSexMatch) return undefined;
+  const age = Number.parseInt(ageSexMatch[1], 10);
+  if (!Number.isFinite(age) || age < 0 || age > 120) return undefined;
+  return age;
+}
+
+const STATUTORY_DISCOUNT_CUE_PATTERN =
+  /\b(senior(\s+citizens?)?|sc\b|pwd\b|osca\b|pdao\b|ra\s*9994|ra\s*10754|vat\s*exempt)\b/i;
+
+const INLINE_COURTESY_DISCOUNT_PATTERN =
+  /\b(less\s+(?:courtesy\s+|doctor'?s?\s+|physician'?s?\s+|md\s+|hospital\s+|prof(?:essional)?\s+)?disc(?:ount)?|courtesy\s+disc(?:ount)?|doctor'?s?\s+disc(?:ount)?|physician'?s?\s+disc(?:ount)?|md\s+disc(?:ount)?|hospital\s+disc(?:ount)?|package\s+disc(?:ount)?)\b/i;
+
+export interface ParsedCourtesyDiscount {
+  isCourtesy: boolean;
+  originalGross?: number;
+  courtesyDiscount?: number;
+}
+
+/**
+ * Detects an inline non-statutory physician/hospital courtesy discount on a
+ * line item description (e.g., `"Professional fee - Php 170,000 less discount"`
+ * with printed net amount `110,000`). Never matches explicit Senior/PWD lines.
+ */
+export function parseInlineCourtesyDiscount(
+  description: string,
+  printedAmount: number
+): ParsedCourtesyDiscount {
+  const desc = (description || "").trim();
+  if (!desc || STATUTORY_DISCOUNT_CUE_PATTERN.test(desc)) {
+    return { isCourtesy: false };
+  }
+  if (!INLINE_COURTESY_DISCOUNT_PATTERN.test(desc)) {
+    return { isCourtesy: false };
+  }
+
+  // Extract a pre-discount peso amount written before "less ... discount"
+  // e.g. "Professional fee - Php 170,000 less discount" or "PF ₱170,000.00 less discount"
+  const origMatch =
+    /(?:php|₱|\bp)\s*\.?\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.\d{1,2})?|[0-9]{4,}(?:\.\d{1,2})?)\s*(?:less\b)/i.exec(
+      desc
+    );
+  if (origMatch) {
+    const originalGross = Number(origMatch[1].replace(/,/g, ""));
+    if (
+      Number.isFinite(originalGross) &&
+      printedAmount > 0 &&
+      originalGross > printedAmount + 0.5
+    ) {
+      return {
+        isCourtesy: true,
+        originalGross: round2(originalGross),
+        courtesyDiscount: round2(originalGross - printedAmount),
+      };
+    }
+  }
+
+  return { isCourtesy: true };
+}
 
 /**
  * Shared fallback order of fast Gemini Flash models used across Vision OCR,
@@ -235,7 +313,86 @@ const NON_CHARGEABLE_SOA_ROW_PATTERNS: readonly RegExp[] = [
   // Standalone BIR VAT output / tax breakdown / VATable / VAT-Exempt / Zero-Rated Sales summary rows
   /^\s*(?:add\s*[:\-–—]?\s*)?(?:(?:output|input|total|sales)\s+)?(?:12%?\s*)?(?:vat|value[\s-]added\s+tax)(?:\s*(?:\(12%\)|12%|amount|tax|payable|output|charges?))?\s*[:\-–—.]?\s*$/i,
   /^\s*(?:total\s+)?(?:vat[\s-]?able|vat[\s-]?exempt|non[\s-]?vat|zero[\s-]?rated)\s+(?:sales|amount|charges?|purchases?|goods|services|base|subtotal|total)\s*[:\-–—.]?\s*$/i,
+  // Bare SOA section / table headers (e.g. "HOSPITAL CHARGES:", "Deductions Applied by Hospital:", "Materials used", "Particulars")
+  /^\s*(?:(?:\d+[.)]\s*)?)(?:hospital\s+charges?|medical\s+charges?|itemized\s+(?:charges?|statement(?:\s+of\s+account)?)|summary\s+of\s+(?:charges?|fees?|account)|deductions?\s+applied(?:\s+by\s+hospital)?|hospital\s+deductions?|billing\s+summary|statement\s+of\s+account|materials?\s+used|particulars?|description|charges?|professional\s+fees?\s+particulars?)\s*[:\-–—.]?\s*$/i,
 ];
+
+const ZERO_AMOUNT_METADATA_LABEL_PATTERN =
+  /^\s*(?:final\s+diagnosis|admitting\s+diagnosis|working\s+diagnosis|primary\s+diagnosis|diagnosis|impression|procedure\s+done|operation\s+performed|patient(?:\s+name)?|admission\s+date|discharge\s+date|date\s+of\s+procedure|statement\s+(?:date|no\.?|number)|attending\s+physician|physician)\s*[:\-–—]/i;
+
+function normalizeHeaderCompare(text: string): string {
+  return (text || "")
+    .toLowerCase()
+    .replace(/^\s*\d+[.)]\s*/, "")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\b(?:icd[\s-]?10|rvs|code)\s*[:#\-]?\s*[a-z0-9.]+\b/gi, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/**
+ * Detects zero-amount (₱0.00) OCR rows that leaked from SOA section headers or
+ * diagnosis headers (e.g., `"Hospital charges: ₱0.00"`, `"Typhoid Fever ₱0.00"`,
+ * `"Final Diagnosis: Typhoid Fever (ICD-10: A01.0)"`) while preserving genuine
+ * `FREE` medical supplies (e.g., `"2 pcs PTCA wire"` with `FREE` / `₱0.00`).
+ */
+export function isZeroAmountHeaderOrDiagnosisRow(
+  description: string,
+  rawItem: Partial<ExtractedLineItem> | null | undefined,
+  ...diagnosisTexts: Array<string | undefined | null>
+): boolean {
+  const desc = (description || "").trim();
+  if (!desc) return true;
+
+  const total = Math.abs(Number(rawItem?.total_amount) || 0);
+  const unit = Math.abs(Number(rawItem?.unit_price) || 0);
+  const ph = Math.abs(Number(rawItem?.philhealth_deducted) || 0);
+  const disc = Math.abs(Number(rawItem?.discount_applied) || 0);
+  const courtesy = Math.abs(Number(rawItem?.courtesy_discount) || 0);
+  const balance = Math.abs(Number(rawItem?.balance) || 0);
+
+  // Only inspect pure zero-amount rows (never drop any row carrying a peso charge or deduction)
+  if (
+    total > 0 ||
+    unit > 0 ||
+    ph > 0 ||
+    disc > 0 ||
+    courtesy > 0 ||
+    balance > 0
+  ) {
+    return false;
+  }
+
+  // Section labels ending in a colon (e.g. "Hospital charges:", "Deductions:") or metadata labels
+  if (/:\s*$/.test(desc) || ZERO_AMOUNT_METADATA_LABEL_PATTERN.test(desc)) {
+    return true;
+  }
+
+  // Bare diagnosis header echoed as a ₱0.00 line item (e.g. "Typhoid Fever" on a Typhoid Fever SOA)
+  const normDesc = normalizeHeaderCompare(desc);
+  if (!normDesc) return true;
+
+  for (const diag of diagnosisTexts) {
+    if (!diag) continue;
+    const normDiag = normalizeHeaderCompare(diag);
+    if (!normDiag) continue;
+    if (normDesc === normDiag) {
+      return true;
+    }
+    // Also match when diagnosis text contains the exact multi-character phrase (e.g. "Typhoid Fever" in "Typhoid Fever - ICD-10 A01.0")
+    if (
+      normDesc.length >= 4 &&
+      (normDiag === normDesc ||
+        normDiag.startsWith(`${normDesc} `) ||
+        normDiag.endsWith(` ${normDesc}`) ||
+        normDesc.startsWith(`${normDiag} `))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 /**
  * Returns true when an OCR row is a non-chargeable SOA summary, subtotal, grand
@@ -293,10 +450,11 @@ TASK:
 2. If \`is_hospital_bill\` is \`true\`, extract all structured billing data into valid JSON matching the exact schema specified below.
 
 PHILIPPINE BILLING CONVENTIONS TO DETECT:
-1. Hospital Header, Ownership, Dates & Encounter Type:
-   - Extract institution name (e.g., St. Luke's, The Medical City, Makati Medical Center, PGH, Chong Hua, provincial DOH hospitals), patient name, statement/SOA number, and PRIORITIZE extracting \`admission_date\` (YYYY-MM-DD) alongside \`discharge_date\` (YYYY-MM-DD) because PhilHealth circular rates depend on the exact date of admission.
+1. Hospital Header, Ownership, Dates, Patient Age & Encounter Type:
+   - Extract institution name (e.g., St. Luke's, The Medical City, Makati Medical Center, Manila Doctors Hospital, PGH, Chong Hua, provincial DOH hospitals), patient name, statement/SOA number, and \`patient_age\` (integer age in years parsed from patterns like \`54/F\`, \`68/M\`, \`Age: 54\`, or \`54 y/o\`; null if not printed).
+   - PRIORITIZE extracting \`admission_date\` (YYYY-MM-DD) alongside \`discharge_date\` (YYYY-MM-DD) because PhilHealth circular rates depend on the exact date of admission. When an SOA prints \`"Date of procedure"\` / \`"Procedure Date"\` / \`"Date of Operation"\` (e.g., \`"October 20, 2020"\`) and no separate Admission Date, put that date (normalized to \`YYYY-MM-DD\`, e.g. \`"2020-10-20"\`) into \`admission_date\`.
    - Infer \`facility_ownership\`: set \`"government"\` ONLY if the header clearly identifies a DOH, LGU, provincial, district, municipal, city, regional, or public/state hospital (e.g., PGH, Ospital ng Maynila, Provincial Hospital, DOH Regional Medical Center). Otherwise set \`"private"\` (e.g., Inc., Corporation, Doctors Hospital, Medical City, St. Luke's, or when unclear).
-   - Infer \`encounter_type\`: set \`"inpatient"\` for hospital admissions/confinements (admission + discharge dates, ward/room/ICU accommodation, OR/DR fees, "Inpatient", "Confined", "Admitted"); set \`"outpatient"\` for OPD consultations, ER-only outpatient visits, ambulatory clinics, or standalone outpatient/retail pharmacy receipts; otherwise set \`"unknown"\`.
+   - Infer \`encounter_type\`: set \`"inpatient"\` for hospital admissions/confinements AND hospital-administered surgical or interventional procedures (admission + discharge dates, ward/room/ICU accommodation, OR/DR fees, Cardiovascular Catheterization Laboratory / Cath Lab, Angiogram/Angioplasty/PTCA, "Inpatient", "Confined", "Admitted"); set \`"outpatient"\` for OPD consultations, ER-only outpatient visits, ambulatory clinics, or standalone outpatient/retail pharmacy receipts; otherwise set \`"unknown"\`.
 2. Case Codes & Diagnoses:
    - Extract any RVS surgical/procedural codes (5 digits, e.g., 47562, 44950, 44970, 93458, 59400, 59510, 90935) and ICD-10 medical codes (e.g., A01.0, J18.9, A97.1, A09.9, K35.8) into \`case_rate_codes_detected\` as clean code strings (e.g., \`"44950"\`, \`"A01.0"\`). Do NOT put SOA numbers, peso amounts, or room numbers in \`case_rate_codes_detected\`.
    - Extract BOTH \`primary_diagnosis\` (concise primary admitting/final diagnosis, e.g., \`"Typhoid Fever"\`, \`"Acute Appendicitis"\`, \`"Community-Acquired Pneumonia"\`) AND \`diagnosis_or_procedure\` (full clinical diagnosis and/or surgical procedure text as printed on the SOA, e.g., \`"Acute Appendicitis - Open Appendectomy (RVS 44950)"\`). Even when codes are omitted from the SOA, capture the exact clinical diagnosis/procedure wording!
@@ -324,9 +482,9 @@ PHILIPPINE BILLING CONVENTIONS TO DETECT:
    - "X-Ray", "Radiology", "CT Scan", "MRI", "Ultrasound", "Laboratory", "Dept of Clinical Laboratories", "Pulmonary Section", "Respiratory", "ECG", "2D Echo", "Blood Bank" -> "Laboratory/Diagnostics"
    - "Professional Fee", doctor/surgeon/anesthesiologist fees -> "Professional Fees"
    - Use "Miscellaneous" ONLY for genuinely non-medical items (admission kit, telephone, TV, parking, certificates, administrative fees).
-6. CREDITS, SUBTOTALS & BIR VAT ROWS ARE NOT LINE ITEMS:
+6. CREDITS, SUBTOTALS, SECTION HEADERS & BIR VAT ROWS ARE NOT LINE ITEMS:
    - NEVER put credit/deduction rows ("Senior Citizen Discount", "SC Discount", "PWD Discount", "12% VAT Exemption", "Less: 12% VAT Exemption", "PhilHealth", "PHIC", "Payment", "Partial Payment", "Deposit", "HMO", "Guarantor", "Less: NBB Write-Off") in \`line_items\`.
-   - NEVER put summary/subtotal/total/balance rows ("Subtotal", "Total Hospital Charges", "Grand Total", "Total Deductions", "Net Payable", "Balance Due") or BIR VAT summary breakdown rows ("VATable Sales", "VAT-Exempt Sales", "Zero-Rated Sales", "12% VAT", "Output VAT") in \`line_items\`.
+   - NEVER put section headers ("HOSPITAL CHARGES:", "DEDUCTIONS APPLIED BY HOSPITAL:", "MATERIALS USED", "PARTICULARS"), diagnosis/header lines ("Final Diagnosis: Typhoid Fever", "Typhoid Fever"), summary/subtotal/total/balance rows ("Subtotal", "Total Hospital Charges", "Grand Total", "Total Deductions", "Net Payable", "Balance Due"), or BIR VAT summary breakdown rows ("VATable Sales", "VAT-Exempt Sales", "Zero-Rated Sales", "12% VAT", "Output VAT") in \`line_items\` (especially not as ₱0.00 rows!). Only include a ₱0.00 line item if it is a real medical supply/service explicitly printed as \`FREE\` / \`No Charge\` in the charges table.
    - Put the total statutory Senior/PWD relief already granted on the SOA into \`senior_pwd_discount_total\` — if the SOA lists "20% Senior Citizen Discount" and "12% VAT Exemption" on separate lines, SUM BOTH into \`senior_pwd_discount_total\` (e.g. 5200.00 + 2785.71 = 7985.71). NEVER put a "12% VAT Exemption" line into \`cash_or_hmo_payments_total\`.
    - Put ONLY actual cash/deposit/HMO/guarantor payments into \`cash_or_hmo_payments_total\` (e.g. "Payment 4,960.00" -> 4960).
    - Put PhilHealth / PHIC deductions (HCI + PF combined) into \`philhealth_total\`.
@@ -335,9 +493,12 @@ PHILIPPINE BILLING CONVENTIONS TO DETECT:
 7. PROFESSIONAL FEES TABLE (multi-doctor PF breakdown):
    - If a separate "Professional Fees Particular" table lists doctors, read each row's \`SR/PWD DISC\` value into \`discount_applied\` and its PHILHEALTH value into \`philhealth_deducted\` for the matching Professional Fee line.
    - Do NOT add PF table rows as extra line items when the hospital particulars already contain a "Professional Fee" summary line with the same total (avoid double-counting). Skip doctors whose charges are 0.00.
-8. Deductions and Subsidies:
+8. Deductions, Courtesy Discounts & Statutory Privilege:
    - PhilHealth benefit deduction (HCI fee portion, PF portion)
-   - Senior Citizen (RA 9994) / PWD (RA 10754) status (set \`statutory_discount_type\` to \`"senior"\`, \`"pwd"\`, or \`"regular"\`). An age of 60+ or a "Senior Citizen Discount" credit means \`"senior"\`.
+   - Senior Citizen (RA 9994, age 60+) / PWD (RA 10754) status (set \`statutory_discount_type\` to \`"senior"\`, \`"pwd"\`, or \`"regular"\`):
+     * Set \`"senior"\` ONLY if patient age is 60+ OR the SOA explicitly prints \`"Senior Citizen"\`, \`"SC Discount"\`, or \`"OSCA"\`. NEVER infer \`"senior"\` when patient age is under 60 (e.g., \`54/F\`)!
+     * Set \`"pwd"\` ONLY if the SOA explicitly prints \`"PWD"\`, \`"PWD ID"\`, \`"Person with Disability"\`, or \`"PDAO"\`.
+     * Distinguish physician/hospital **courtesy discounts** (e.g., \`"Professional fee - Php 170,000 less discount"\` -> \`110,000\`, where \`60,000\` is a courtesy discount) from statutory Senior/PWD discounts: put courtesy discounts into \`courtesy_discount\` / \`non_statutory_discount_total\`, NEVER into \`senior_pwd_discount_total\` or \`discount_applied\`!
    - HMO / Health insurance coverage (Maxicare, Intellicare, Medicard, PhilCare, etc.)
    - Net balance due / out-of-pocket remaining (including explicit \`0\` for NBB / zero-balance bills)
 
@@ -351,6 +512,7 @@ Respond with ONLY valid JSON (no markdown formatting, no code fences, just the r
   "facility_ownership": "government" | "private",
   "encounter_type": "inpatient" | "outpatient" | "unknown",
   "patient_name": "String or null",
+  "patient_age": "number or null",
   "admission_date": "YYYY-MM-DD or string or null",
   "discharge_date": "YYYY-MM-DD or string or null",
   "statement_number": "String or null",
@@ -369,6 +531,7 @@ Respond with ONLY valid JSON (no markdown formatting, no code fences, just the r
       "total_amount": number,
       "philhealth_deducted": number,
       "discount_applied": number,
+      "courtesy_discount": number,
       "balance": number,
       "is_vat_exempt": boolean
     }
@@ -376,6 +539,7 @@ Respond with ONLY valid JSON (no markdown formatting, no code fences, just the r
   "gross_total": number,
   "philhealth_total": number,
   "senior_pwd_discount_total": number,
+  "non_statutory_discount_total": number,
   "cash_or_hmo_payments_total": number,
   "net_balance_due": number
 }
@@ -903,6 +1067,7 @@ export function mergeExtractedBills(
   let facilityOwnership: FacilityOwnership | undefined;
   let encounterType: EncounterType | undefined;
   let patientName: string | undefined;
+  let patientAge: number | undefined;
   let admissionDate: string | undefined;
   let dischargeDate: string | undefined;
   let statementDate: string | undefined;
@@ -912,12 +1077,22 @@ export function mergeExtractedBills(
   let isSeniorOrPwd = false;
   let statutoryDiscountType: StatutoryDiscountType = "regular";
 
-  // Pre-clean per-page line items (strip any leaked non-chargeable summary/subtotal rows)
+  // Pre-clean per-page line items (strip any leaked non-chargeable summary/subtotal or zero-amount header/diagnosis rows)
+  const allPageDiagnoses = activePages.flatMap((p) => [
+    p.primary_diagnosis,
+    p.diagnosis_or_procedure,
+  ]);
   const cleanedPerPageItems: ExtractedLineItem[][] = activePages.map((page) =>
     (Array.isArray(page.line_items) ? page.line_items : [])
       .filter((rawItem) => {
         const desc = String(rawItem?.description || "").trim();
-        return !isNonChargeableSoaRow(desc);
+        if (isNonChargeableSoaRow(desc)) return false;
+        if (
+          isZeroAmountHeaderOrDiagnosisRow(desc, rawItem, ...allPageDiagnoses)
+        ) {
+          return false;
+        }
+        return true;
       })
       .map((rawItem) => clampLineItemAmounts(rawItem))
   );
@@ -1022,6 +1197,18 @@ export function mergeExtractedBills(
       }
     }
     if (!patientName && page.patient_name) patientName = page.patient_name;
+    if (patientAge === undefined) {
+      if (
+        typeof page.patient_age === "number" &&
+        Number.isFinite(page.patient_age) &&
+        page.patient_age >= 0 &&
+        page.patient_age <= 120
+      ) {
+        patientAge = Math.floor(page.patient_age);
+      } else {
+        patientAge = parsePatientAge(page.patient_name);
+      }
+    }
     if (!admissionDate && page.admission_date)
       admissionDate = page.admission_date;
     if (!dischargeDate && page.discharge_date)
@@ -1124,6 +1311,31 @@ export function mergeExtractedBills(
             .find((p) => nonNegativeAmount(p.gross_total) > 0) ?? lastPage
         : null);
 
+  const nonStatutoryDiscountTotal = summaryPage
+    ? Math.max(
+        nonNegativeAmount(summaryPage.non_statutory_discount_total),
+        round2(
+          mergedItems.reduce(
+            (sum, item) => sum + (item.courtesy_discount || 0),
+            0
+          )
+        )
+      )
+    : Math.max(
+        round2(
+          mergedItems.reduce(
+            (sum, item) => sum + (item.courtesy_discount || 0),
+            0
+          )
+        ),
+        round2(
+          activePages.reduce(
+            (sum, p) => sum + nonNegativeAmount(p.non_statutory_discount_total),
+            0
+          )
+        )
+      );
+
   const grossTotal = summaryPage
     ? nonNegativeAmount(summaryPage.gross_total)
     : Math.max(
@@ -1207,6 +1419,7 @@ export function mergeExtractedBills(
             grossTotal -
               philhealthTotal -
               seniorDiscountTotal -
+              nonStatutoryDiscountTotal -
               cashPaymentsTotal
           )
         );
@@ -1229,6 +1442,7 @@ export function mergeExtractedBills(
       inferFacilityOwnershipFromHospitalName(hospitalName),
     ...(encounterType ? { encounter_type: encounterType } : {}),
     patient_name: patientName,
+    ...(patientAge !== undefined ? { patient_age: patientAge } : {}),
     admission_date: admissionDate,
     discharge_date: dischargeDate,
     ...(statementDate ? { statement_date: statementDate } : {}),
@@ -1242,12 +1456,20 @@ export function mergeExtractedBills(
     gross_total: grossTotal,
     philhealth_total: philhealthTotal,
     senior_pwd_discount_total: seniorDiscountTotal,
+    ...(nonStatutoryDiscountTotal > 0
+      ? { non_statutory_discount_total: nonStatutoryDiscountTotal }
+      : {}),
     ...(cashPaymentsTotal > 0
       ? { cash_or_hmo_payments_total: cashPaymentsTotal }
       : {}),
     net_balance_due: netBalanceDue,
   };
 }
+
+const EXPLICIT_SENIOR_TEXT_PATTERN =
+  /\b(senior(\s+citizens?)?|osca|sc[\s#-]*\d|ra\s*9994)\b/i;
+const EXPLICIT_PWD_TEXT_PATTERN =
+  /\b(pwd(\s*id)?|persons?\s+with\s+disabilit(?:y|ies)|pdao|ra\s*10754)\b/i;
 
 export function sanitizeExtractedBill(
   data: Partial<ExtractedBillData>
@@ -1256,6 +1478,8 @@ export function sanitizeExtractedBill(
   const statutoryCreditRows: number[] = [];
   const philhealthCreditRows: number[] = [];
   const paymentCreditRows: number[] = [];
+  let hasSeniorCreditRow = false;
+  let hasPwdCreditRow = false;
 
   const rawItems = Array.isArray(data.line_items) ? data.line_items : [];
   const chargeableRawItems: ExtractedLineItem[] = [];
@@ -1267,6 +1491,12 @@ export function sanitizeExtractedBill(
     ).trim();
     const creditKind = classifySoaCreditRow(description);
     if (creditKind === "statutory_discount") {
+      if (EXPLICIT_PWD_TEXT_PATTERN.test(description)) {
+        hasPwdCreditRow = true;
+      }
+      if (EXPLICIT_SENIOR_TEXT_PATTERN.test(description)) {
+        hasSeniorCreditRow = true;
+      }
       const rawAmount = Math.abs(
         Number(rawItem?.total_amount) ||
           Number(rawItem?.unit_price) ||
@@ -1301,8 +1531,55 @@ export function sanitizeExtractedBill(
     if (isNonChargeableSoaRow(description)) {
       continue;
     }
+    if (
+      isZeroAmountHeaderOrDiagnosisRow(
+        description,
+        rawItem,
+        data.primary_diagnosis,
+        data.diagnosis_or_procedure
+      )
+    ) {
+      continue;
+    }
     chargeableRawItems.push(rawItem);
   }
+
+  const rawPatientAge = parseExplicitFiniteAmount(
+    data.patient_age ?? rawRec.patientAge
+  );
+  const patientAge =
+    rawPatientAge !== undefined && rawPatientAge >= 0 && rawPatientAge <= 120
+      ? Math.floor(rawPatientAge)
+      : parsePatientAge(data.patient_name);
+
+  const rawDiscountTypePre = String(
+    data.statutory_discount_type || ""
+  ).toLowerCase();
+  const hasExplicitSeniorPatientCue = EXPLICIT_SENIOR_TEXT_PATTERN.test(
+    String(data.patient_name || "")
+  );
+  const hasExplicitSeniorLineCue =
+    hasSeniorCreditRow ||
+    chargeableRawItems.some((item) =>
+      EXPLICIT_SENIOR_TEXT_PATTERN.test(String(item?.description || ""))
+    );
+  const hasExplicitPwdCue =
+    rawDiscountTypePre === "pwd" ||
+    hasPwdCreditRow ||
+    EXPLICIT_PWD_TEXT_PATTERN.test(String(data.patient_name || "")) ||
+    chargeableRawItems.some((item) =>
+      EXPLICIT_PWD_TEXT_PATTERN.test(String(item?.description || ""))
+    );
+  const isUnderageForSenior =
+    patientAge !== undefined &&
+    patientAge < 60 &&
+    !hasExplicitPwdCue &&
+    !hasExplicitSeniorPatientCue &&
+    !hasExplicitSeniorLineCue &&
+    statutoryCreditRows.length === 0;
+
+  let lineCourtesyDiscountSum = 0;
+  let alreadyNetCourtesySum = 0;
 
   const lineItems: ExtractedLineItem[] = chargeableRawItems.map(
     (item, index) => {
@@ -1310,37 +1587,156 @@ export function sanitizeExtractedBill(
         item.description || "Unspecified Medical Charge"
       ).trim();
       const rawItemRec = item as unknown as Record<string, unknown>;
-      const explicitLineDiscount = deductionAmount(
+      let explicitLineDiscount = deductionAmount(
         Number(item.discount_applied) ||
           Number(rawItemRec.explicitLineDiscount) ||
           Number(rawItemRec.explicit_line_discount) ||
           0
       );
+      let courtesyDiscount = deductionAmount(
+        parseExplicitFiniteAmount(
+          item.courtesy_discount ?? rawItemRec.courtesyDiscount
+        ) ?? 0
+      );
+      let originalGrossAmount = parseExplicitFiniteAmount(
+        item.original_gross_amount ?? rawItemRec.originalGrossAmount
+      );
+      let alreadyNetDiscount = Boolean(item.already_net_discount);
       const quantity = Math.max(1, Number(item.quantity) || 1);
-      const rawUnitPrice = nonNegativeAmount(item.unit_price);
+      let rawUnitPrice = nonNegativeAmount(item.unit_price);
       const explicitTotal = parseExplicitFiniteAmount(item.total_amount);
       let totalAmount =
         explicitTotal !== undefined
           ? Math.max(0, explicitTotal)
           : round2(rawUnitPrice * quantity);
       const philhealthDeducted = deductionAmount(item.philhealth_deducted);
-      const explicitBalance = parseExplicitFiniteAmount(item.balance);
+      let explicitBalance = parseExplicitFiniteAmount(item.balance);
 
-      // Guard against mixed net-in-total OCR output: if `total_amount` equals the net
-      // amount while `unit_price * quantity` equals `total_amount + discount + philhealth`,
-      // restore pre-discount gross into `total_amount`.
+      // Detect inline non-statutory courtesy discounts (e.g., "Professional fee - Php 170,000 less discount" -> 110,000).
+      // Keep `total_amount` at the printed net line amount (₱110,000) so line items and `gross_total`
+      // match the printed SOA (₱350,000), while recording `original_gross_amount` (₱170,000) and
+      // `courtesy_discount` (₱60,000) with `already_net_discount: true` so it is never subtracted twice.
+      const netReference =
+        explicitBalance !== undefined &&
+        explicitBalance > 0 &&
+        explicitBalance < totalAmount
+          ? explicitBalance
+          : totalAmount;
+      const parsedCourtesy = parseInlineCourtesyDiscount(
+        description,
+        netReference
+      );
+      if (parsedCourtesy.isCourtesy) {
+        if (
+          parsedCourtesy.originalGross !== undefined &&
+          parsedCourtesy.courtesyDiscount !== undefined
+        ) {
+          courtesyDiscount = parsedCourtesy.courtesyDiscount;
+          originalGrossAmount = parsedCourtesy.originalGross;
+          alreadyNetDiscount = true;
+          // Normalize `total_amount` to the printed net amount (e.g. 110,000) even if OCR put 170,000
+          const expectedNet = round2(
+            parsedCourtesy.originalGross - courtesyDiscount
+          );
+          if (
+            Math.abs(totalAmount - parsedCourtesy.originalGross) <= 1 &&
+            explicitBalance !== undefined &&
+            Math.abs(explicitBalance - expectedNet) <= 1
+          ) {
+            totalAmount = expectedNet;
+            rawUnitPrice =
+              quantity > 0 ? round2(totalAmount / quantity) : totalAmount;
+          } else if (Math.abs(totalAmount - expectedNet) <= 1) {
+            explicitBalance =
+              explicitBalance !== undefined
+                ? Math.min(explicitBalance, totalAmount)
+                : totalAmount;
+            rawUnitPrice =
+              quantity > 0 ? round2(totalAmount / quantity) : totalAmount;
+          }
+          // If OCR mistakenly mirrored the courtesy discount into statutory `discount_applied`, clear it
+          if (
+            explicitLineDiscount > 0 &&
+            (Math.abs(explicitLineDiscount - courtesyDiscount) <= 1 ||
+              isUnderageForSenior)
+          ) {
+            explicitLineDiscount = 0;
+          }
+        } else if (
+          explicitLineDiscount > 0 &&
+          (isUnderageForSenior ||
+            (rawDiscountTypePre !== "pwd" && statutoryCreditRows.length === 0))
+        ) {
+          // Generic inline "less discount" without Senior/PWD cues is a courtesy discount
+          courtesyDiscount = Math.max(courtesyDiscount, explicitLineDiscount);
+          explicitLineDiscount = 0;
+          const unitExt = round2(rawUnitPrice * quantity);
+          if (
+            totalAmount > 0 &&
+            unitExt > totalAmount + 0.5 &&
+            Math.abs(totalAmount + courtesyDiscount - unitExt) <= 1
+          ) {
+            alreadyNetDiscount = true;
+            originalGrossAmount = unitExt;
+            explicitBalance = totalAmount;
+            rawUnitPrice =
+              quantity > 0 ? round2(totalAmount / quantity) : totalAmount;
+          }
+        }
+      } else if (
+        courtesyDiscount > 0 &&
+        explicitLineDiscount > 0 &&
+        Math.abs(explicitLineDiscount - courtesyDiscount) <= 1
+      ) {
+        explicitLineDiscount = 0;
+      }
+
+      if (courtesyDiscount > 0) {
+        lineCourtesyDiscountSum = round2(
+          lineCourtesyDiscountSum + courtesyDiscount
+        );
+        if (alreadyNetDiscount) {
+          alreadyNetCourtesySum = round2(
+            alreadyNetCourtesySum + courtesyDiscount
+          );
+        }
+      }
+
+      // Guard against mixed net-in-total OCR output for statutory/PhilHealth lines:
+      // if `total_amount` equals the net amount while `unit_price * quantity` equals
+      // `total_amount + statutory_discount + philhealth`, restore pre-discount gross into `total_amount`.
+      // (Skip for already-net courtesy lines so their printed net amount stays intact.)
       const unitExtendedGross = round2(rawUnitPrice * quantity);
-      const lineDeductions = round2(explicitLineDiscount + philhealthDeducted);
+      const statutoryAndPhDeductions = round2(
+        explicitLineDiscount + philhealthDeducted
+      );
       if (
+        !alreadyNetDiscount &&
         totalAmount > 0 &&
-        lineDeductions > 0 &&
+        statutoryAndPhDeductions > 0 &&
         unitExtendedGross > totalAmount + 0.5 &&
-        Math.abs(totalAmount + lineDeductions - unitExtendedGross) <= 1 &&
+        Math.abs(totalAmount + statutoryAndPhDeductions - unitExtendedGross) <=
+          1 &&
         (explicitBalance === undefined ||
           Math.abs(explicitBalance - totalAmount) <= 1)
       ) {
+        explicitBalance = totalAmount;
         totalAmount = unitExtendedGross;
       }
+
+      const unappliedCourtesyOnLine = alreadyNetDiscount ? 0 : courtesyDiscount;
+      const computedBalance =
+        explicitBalance !== undefined
+          ? Math.max(0, explicitBalance)
+          : Math.max(
+              0,
+              round2(
+                totalAmount -
+                  philhealthDeducted -
+                  explicitLineDiscount -
+                  unappliedCourtesyOnLine
+              )
+            );
 
       return {
         // Ids are index-based (never model-supplied) so they are always unique;
@@ -1359,13 +1755,15 @@ export function sanitizeExtractedBill(
         total_amount: totalAmount,
         philhealth_deducted: philhealthDeducted,
         discount_applied: explicitLineDiscount,
-        balance:
-          explicitBalance !== undefined
-            ? Math.max(0, explicitBalance)
-            : Math.max(
-                0,
-                round2(totalAmount - philhealthDeducted - explicitLineDiscount)
-              ),
+        ...(originalGrossAmount !== undefined &&
+        originalGrossAmount > totalAmount
+          ? { original_gross_amount: originalGrossAmount }
+          : {}),
+        ...(courtesyDiscount > 0
+          ? { courtesy_discount: courtesyDiscount }
+          : {}),
+        ...(alreadyNetDiscount ? { already_net_discount: true } : {}),
+        balance: computedBalance,
         is_vat_exempt:
           Boolean(item.is_vat_exempt) ||
           detectVatExemptFromDescription(description),
@@ -1376,14 +1774,55 @@ export function sanitizeExtractedBill(
   const computedGross = round2(
     lineItems.reduce((acc, curr) => acc + curr.total_amount, 0)
   );
-  const grossTotal = nonNegativeAmount(data.gross_total) || computedGross;
+  const rawProvidedGross = nonNegativeAmount(data.gross_total);
+  // Keep `gross_total` aligned with the printed SOA total payables (e.g. ₱350,000) when
+  // inline courtesy discounts are already net in line items; record pre-discount gross
+  // (e.g. ₱410,000) only in `pre_discount_gross_total` for secondary footnote display.
+  const grossTotal =
+    alreadyNetCourtesySum > 0 &&
+    rawProvidedGross > 0 &&
+    Math.abs(rawProvidedGross - computedGross - alreadyNetCourtesySum) <= 1
+      ? computedGross
+      : rawProvidedGross || computedGross;
+  const preDiscountGrossTotal =
+    alreadyNetCourtesySum > 0
+      ? round2(grossTotal + alreadyNetCourtesySum)
+      : parseExplicitFiniteAmount(data.pre_discount_gross_total);
   const explicitNetBalance = parseExplicitFiniteAmount(data.net_balance_due);
 
-  const explicitStatutoryCredit = deductionAmount(
+  const explicitNonStatutoryDiscount = deductionAmount(
+    parseExplicitFiniteAmount(
+      data.non_statutory_discount_total ?? rawRec.nonStatutoryDiscountTotal
+    ) ?? 0
+  );
+  const resolvedNonStatutoryDiscount = Math.max(
+    explicitNonStatutoryDiscount,
+    lineCourtesyDiscountSum
+  );
+  const unappliedNonStatutoryDiscount = Math.max(
+    0,
+    round2(resolvedNonStatutoryDiscount - alreadyNetCourtesySum)
+  );
+
+  let explicitStatutoryCredit = deductionAmount(
     parseExplicitFiniteAmount(data.senior_pwd_discount_total) ??
       parseExplicitFiniteAmount(rawRec.existingStatutoryDiscountCredit) ??
       0
   );
+  // If OCR mistakenly placed a physician/hospital courtesy discount into `senior_pwd_discount_total`
+  // on a bill with no explicit Senior/PWD credit row (or for a patient aged < 60), do not treat it as statutory.
+  if (
+    explicitStatutoryCredit > 0 &&
+    statutoryCreditRows.length === 0 &&
+    resolvedNonStatutoryDiscount > 0 &&
+    Math.abs(explicitStatutoryCredit - resolvedNonStatutoryDiscount) <= 1 &&
+    (isUnderageForSenior ||
+      (rawDiscountTypePre !== "pwd" &&
+        !lineItems.some((li) => (li.discount_applied || 0) > 0)))
+  ) {
+    explicitStatutoryCredit = 0;
+  }
+
   const explicitPhilhealthTotal = deductionAmount(
     parseExplicitFiniteAmount(data.philhealth_total) ??
       parseExplicitFiniteAmount(rawRec.philhealthDeductionTotal) ??
@@ -1410,7 +1849,7 @@ export function sanitizeExtractedBill(
         rows: paymentCreditRows,
       },
     },
-    grossTotal,
+    round2(Math.max(0, grossTotal - unappliedNonStatutoryDiscount)),
     explicitNetBalance
   );
 
@@ -1422,13 +1861,38 @@ export function sanitizeExtractedBill(
     data.statutory_discount_type || ""
   ).toLowerCase();
   const statutoryDiscountType: StatutoryDiscountType =
-    rawDiscountType === "pwd"
+    hasExplicitPwdCue
       ? "pwd"
-      : rawDiscountType === "senior"
-        ? "senior"
-        : data.is_senior_or_pwd || resolvedStatutoryCredit > 0
+      : isUnderageForSenior
+        ? "regular"
+        : rawDiscountType === "senior" ||
+            (patientAge !== undefined && patientAge >= 60) ||
+            hasExplicitSeniorPatientCue ||
+            hasExplicitSeniorLineCue ||
+            data.is_senior_or_pwd ||
+            resolvedStatutoryCredit > 0
           ? "senior"
           : "regular";
+
+  const rawAdmitOrProcDate =
+    data.admission_date ??
+    rawRec.date_of_procedure ??
+    rawRec.procedure_date ??
+    rawRec.dateOfProcedure;
+  const normalizedAdmissionDate =
+    typeof rawAdmitOrProcDate === "string" && rawAdmitOrProcDate.trim()
+      ? (normalizeServiceDate(rawAdmitOrProcDate) ?? rawAdmitOrProcDate.trim())
+      : undefined;
+  const normalizedDischargeDate =
+    typeof data.discharge_date === "string" && data.discharge_date.trim()
+      ? (normalizeServiceDate(data.discharge_date) ??
+        data.discharge_date.trim())
+      : undefined;
+  const normalizedStatementDate =
+    typeof data.statement_date === "string" && data.statement_date.trim()
+      ? (normalizeServiceDate(data.statement_date) ??
+        data.statement_date.trim())
+      : undefined;
 
   const hospitalName = String(
     data.hospital_name || DEFAULT_HOSPITAL_NAME
@@ -1498,6 +1962,7 @@ export function sanitizeExtractedBill(
             grossTotal -
               resolvedPhilhealthTotal -
               resolvedStatutoryCredit -
+              unappliedNonStatutoryDiscount -
               resolvedPaymentsTotal
           )
         );
@@ -1514,14 +1979,11 @@ export function sanitizeExtractedBill(
     patient_name: data.patient_name
       ? String(data.patient_name).trim()
       : undefined,
-    admission_date: data.admission_date
-      ? String(data.admission_date)
-      : undefined,
-    discharge_date: data.discharge_date
-      ? String(data.discharge_date)
-      : undefined,
-    ...(data.statement_date
-      ? { statement_date: String(data.statement_date) }
+    ...(patientAge !== undefined ? { patient_age: patientAge } : {}),
+    admission_date: normalizedAdmissionDate,
+    discharge_date: normalizedDischargeDate,
+    ...(normalizedStatementDate
+      ? { statement_date: normalizedStatementDate }
       : {}),
     statement_number: data.statement_number
       ? String(data.statement_number)
@@ -1533,8 +1995,14 @@ export function sanitizeExtractedBill(
     statutory_discount_type: statutoryDiscountType,
     line_items: lineItems,
     gross_total: grossTotal,
+    ...(preDiscountGrossTotal !== undefined && preDiscountGrossTotal > grossTotal
+      ? { pre_discount_gross_total: preDiscountGrossTotal }
+      : {}),
     philhealth_total: resolvedPhilhealthTotal,
     senior_pwd_discount_total: resolvedStatutoryCredit,
+    ...(resolvedNonStatutoryDiscount > 0
+      ? { non_statutory_discount_total: resolvedNonStatutoryDiscount }
+      : {}),
     ...(resolvedPaymentsTotal > 0
       ? { cash_or_hmo_payments_total: resolvedPaymentsTotal }
       : {}),

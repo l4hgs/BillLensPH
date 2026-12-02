@@ -63,7 +63,9 @@ export function ScannerViewfinder({
   const isBusy =
     stage === "compressing" ||
     stage === "uploading" ||
-    stage === "staging_db";
+    stage === "staging_db" ||
+    stage === "analyzing_ocr" ||
+    stage === "completed";
 
   // When no pages are uploaded yet: display full-width primary dropzone
   if (pages.length === 0) {

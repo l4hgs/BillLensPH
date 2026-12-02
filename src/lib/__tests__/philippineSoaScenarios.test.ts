@@ -11,8 +11,15 @@ import {
   inferFacilityOwnershipFromHospitalName,
   isNonChargeableSoaRow,
   mergeExtractedBills,
+  parseInlineCourtesyDiscount,
+  parsePatientAge,
   sanitizeExtractedBill,
 } from "@/lib/gemini";
+import {
+  keywordCoverage,
+  matchPackagesForDiagnosis,
+} from "@/lib/itemMatcher";
+import { buildPlainTextNegotiationBrief } from "@/components/audit/NegotiationBriefDocument";
 import {
   extractClinicalSearchTokens,
   extractLineItemClinicalTokens,
@@ -1416,5 +1423,609 @@ describe("Date normalization across selectStatutoryRuleForDate", () => {
     expect(
       selectStatutoryRuleForDate(rules, "Feb 15, 2025")?.discount_rate
     ).toBe(0.25);
+  });
+});
+
+// ============================================================================
+// Scenario 7: Manila Doctors Hospital Cardiovascular Catheterization Lab SOA
+// (Arazo, Edna C. 54/F — Coronary angiogram + Angioplasty, Oct 20, 2020, ₱350k)
+// ============================================================================
+describe("Scenario 7: Manila Doctors Hospital Cath Lab SOA (54/F, Coronary angiogram + Angioplasty)", () => {
+  const PKG_92920_PCI: CatalogPackage = toCatalogPackage({
+    case_code: "92920",
+    procedure_keyword: "Percutaneous Coronary Intervention (PCI / Angioplasty)",
+    hci_fee: 81000,
+    prof_fee: 54000,
+    total_case_rate: 135000,
+    inclusive_items: [
+      "Cath lab procedure room",
+      "Routine guidewires, balloons, and standard catheter supplies",
+      "Post-PCI recovery monitoring",
+      "Interventional cardiologist professional fee",
+    ],
+    circular_id: "2024-0037",
+    circular_number: "PC-2024-0037",
+    effective_from: "2025-01-01",
+    effective_to: null,
+    is_verified: true,
+  });
+
+  const PKG_93458_ANGIOGRAM: CatalogPackage = toCatalogPackage({
+    case_code: "93458",
+    procedure_keyword: "Coronary Angiography (Cardiac Catheterization)",
+    hci_fee: 42750,
+    prof_fee: 28500,
+    total_case_rate: 71250,
+    inclusive_items: [
+      "Cardiac catheterization lab fee",
+      "Routine contrast media and diagnostic supplies",
+      "ECG monitoring",
+      "Attending cardiologist professional fee",
+    ],
+    circular_id: "2024-0037",
+    circular_number: "PC-2024-0037",
+    effective_from: "2025-01-01",
+    effective_to: null,
+    is_verified: true,
+  });
+
+  it("matches compound 'Coronary angiogram + Angioplasty' to both 92920 & 93458 via synonym & clinical token lookup", async () => {
+    // 1. Morphological & Cath Lab synonym coverage
+    expect(
+      keywordCoverage(
+        "Coronary angiogram",
+        PKG_93458_ANGIOGRAM.keyword
+      )
+    ).toBeGreaterThanOrEqual(0.6);
+    expect(
+      keywordCoverage("Angioplasty", PKG_92920_PCI.keyword)
+    ).toBeGreaterThanOrEqual(0.6);
+
+    const matched = matchPackagesForDiagnosis(
+      "Coronary angiogram + Angioplasty",
+      [PKG_93458_ANGIOGRAM, PKG_92920_PCI]
+    );
+    expect(matched.map((p) => p.code).sort()).toEqual(["92920", "93458"]);
+
+    // 2. extractClinicalSearchTokens expands angiogram -> angiography & angioplasty -> pci
+    const tokens = extractClinicalSearchTokens(
+      "Coronary angiogram + Angioplasty"
+    );
+    expect(tokens).toContain("angiography");
+    expect(tokens).toContain("angioplasty");
+
+    // 3. loadCandidatePackagesForBill loads both 92920 & 93458 with zero ICD/RVS codes on SOA
+    const rows: MockPackageRow[] = [
+      {
+        id: "pkg-92920",
+        case_code: "92920",
+        procedure_keyword:
+          "Percutaneous Coronary Intervention (PCI / Angioplasty)",
+        hci_fee: 81000,
+        prof_fee: 54000,
+        total_case_rate: 135000,
+        inclusive_items: PKG_92920_PCI.inclusive_items,
+        circular_id: "2024-0037",
+        circular_number: "PC-2024-0037",
+        effective_from: "2025-01-01",
+        effective_to: null,
+        superseded_by: null,
+        source_url: "https://www.philhealth.gov.ph/circulars/2024/",
+        is_verified: true,
+      },
+      {
+        id: "pkg-93458",
+        case_code: "93458",
+        procedure_keyword: "Coronary Angiography (Cardiac Catheterization)",
+        hci_fee: 42750,
+        prof_fee: 28500,
+        total_case_rate: 71250,
+        inclusive_items: PKG_93458_ANGIOGRAM.inclusive_items,
+        circular_id: "2024-0037",
+        circular_number: "PC-2024-0037",
+        effective_from: "2025-01-01",
+        effective_to: null,
+        superseded_by: null,
+        source_url: "https://www.philhealth.gov.ph/circulars/2024/",
+        is_verified: true,
+      },
+    ];
+    const { supabase: mockSupabase } = createMockCatalogSupabase(rows);
+    const catalog = await loadCandidatePackagesForBill(mockSupabase, {
+      codes: [],
+      diagnosisText: "Coronary angiogram + Angioplasty",
+      serviceDate: "October 20, 2020",
+      lineItemDescriptions: [
+        "2 pcs Drug Eluting stent",
+        "6 pcs PTCA balloon",
+        "2 pcs PTCA wire",
+        "2 pcs Guiding catheter",
+        "Professional fee - Php 170,000 less discount",
+      ],
+    });
+    expect(catalog.error).toBeNull();
+    expect(catalog.packages.map((p) => p.code).sort()).toEqual([
+      "92920",
+      "93458",
+    ]);
+  });
+
+  it("sanitizes Arazo 54/F Cath Lab SOA: parses age 54 (non-Senior), procedure date, and PF courtesy discount without double-counting", () => {
+    expect(parsePatientAge("Arazo, Edna C. 54/F")).toBe(54);
+    expect(parsePatientAge("Date: 10/20/2020")).toBeUndefined();
+    expect(
+      parseInlineCourtesyDiscount(
+        "Professional fee - Php 170,000 less discount",
+        110000
+      )
+    ).toEqual({
+      isCourtesy: true,
+      originalGross: 170000,
+      courtesyDiscount: 60000,
+    });
+
+    // Simulate OCR that mistakenly set is_senior_or_pwd: true and put ₱60k courtesy discount into senior_pwd_discount_total
+    const sanitized = sanitizeExtractedBill({
+      hospital_name:
+        "Manila Doctors Hospital - Cardiovascular Catheterization Laboratory",
+      patient_name: "Arazo, Edna C. 54/F",
+      date_of_procedure: "October 20, 2020",
+      diagnosis_or_procedure: "Coronary angiogram + Angioplasty",
+      case_rate_codes_detected: [],
+      is_senior_or_pwd: true,
+      statutory_discount_type: "senior",
+      line_items: [
+        {
+          id: "1",
+          description: "2 pcs Drug Eluting stent",
+          category: "Medical Supplies",
+          quantity: 2,
+          unit_price: 65000,
+          total_amount: 130000,
+        },
+        {
+          id: "2",
+          description: "6 pcs PTCA balloon",
+          category: "Medical Supplies",
+          quantity: 6,
+          unit_price: 15000,
+          total_amount: 90000,
+        },
+        {
+          id: "3",
+          description: "2 pcs PTCA wire",
+          category: "Medical Supplies",
+          quantity: 2,
+          unit_price: 0,
+          total_amount: 0,
+        },
+        {
+          id: "4",
+          description: "2 pcs Guiding catheter",
+          category: "Medical Supplies",
+          quantity: 2,
+          unit_price: 10000,
+          total_amount: 20000,
+        },
+        {
+          id: "5",
+          description: "Professional fee - Php 170,000 less discount",
+          category: "Professional Fees",
+          quantity: 1,
+          unit_price: 110000,
+          total_amount: 110000,
+          discount_applied: 60000,
+          balance: 110000,
+        },
+      ],
+      gross_total: 350000,
+      philhealth_total: 0,
+      senior_pwd_discount_total: 60000,
+      net_balance_due: 350000,
+    } as Partial<ExtractedBillData>);
+
+    expect(sanitized.patient_age).toBe(54);
+    expect(sanitized.admission_date).toBe("2020-10-20");
+    expect(sanitized.statutory_discount_type).toBe("regular");
+    expect(sanitized.is_senior_or_pwd).toBe(false);
+    expect(sanitized.senior_pwd_discount_total).toBe(0);
+    expect(sanitized.non_statutory_discount_total).toBe(60000);
+    // Keep printed SOA TOTAL PAYABLES (₱350,000) as headline gross_total; pre-discount ₱410,000 is secondary only
+    expect(sanitized.gross_total).toBe(350000);
+    expect(sanitized.pre_discount_gross_total).toBe(410000);
+    expect(sanitized.net_balance_due).toBe(350000);
+
+    const pfLine = sanitized.line_items[4];
+    expect(pfLine.total_amount).toBe(110000);
+    expect(pfLine.original_gross_amount).toBe(170000);
+    expect(pfLine.courtesy_discount).toBe(60000);
+    expect(pfLine.discount_applied).toBe(0);
+    expect(pfLine.balance).toBe(110000);
+    expect(pfLine.already_net_discount).toBe(true);
+
+    // Run full audit engine — even if a stale saved DB "senior" flag is passed on re-analyze,
+    // patient_age < 60 MUST force statutory_discount_type = "regular"
+    const audit = runAuditEngine(sanitized, {
+      auditId: "manila-doctors-cath-lab-arazo",
+      statutoryDiscountType: "senior",
+      isSeniorOrPwdOverride: true,
+      referencePackages: [PKG_93458_ANGIOGRAM, PKG_92920_PCI],
+    });
+
+    // 1. Both 92920 (PCI/Angioplasty) & 93458 (Coronary Angiography) detected + 2nd Case Rate rule
+    expect(audit.detected_case_packages.map((p) => p.code).sort()).toEqual([
+      "92920",
+      "93458",
+    ]);
+    // 2. Non-Senior (54/F) -> stale "senior" overridden to "regular", zero statutory Senior discount
+    expect(audit.statutory_discount_type).toBe("regular");
+    expect(audit.senior_pwd_savings).toBe(0);
+    expect(audit.statutory_reconciliation).toBeUndefined();
+
+    // 3. Anti-unbundling against 92920: PTCA balloon (90k) + Guiding catheter (20k) = 110k;
+    //    PTCA wire (FREE = 0) is covered; Drug Eluting stent (130k) stays out_of_pocket;
+    //    Line 5 PF stays at net ₱110,000 with courtesy discount note
+    expect(audit.line_items[0].status).toBe("out_of_pocket"); // Drug Eluting stent
+    expect(audit.line_items[1].status).toBe("review_worthy"); // PTCA balloon
+    expect(audit.line_items[1].is_unbundled_overcharge).toBe(true);
+    expect(audit.line_items[2].status).toBe("covered"); // PTCA wire FREE
+    expect(audit.line_items[3].status).toBe("review_worthy"); // Guiding catheter
+    expect(audit.line_items[3].is_unbundled_overcharge).toBe(true);
+    expect(audit.line_items[4].status).toBe("out_of_pocket"); // Professional fee
+    expect(audit.line_items[4].total_amount).toBe(110000);
+    expect(audit.line_items[4].flag_reason).toContain(
+      "Original PF ₱170,000.00 less ₱60,000.00 courtesy discount"
+    );
+    expect(audit.disputed_overcharge_total).toBe(110000);
+
+    // 4. 2nd Case Rate rule: 100% of 92920 (135,000: 81k HCI / 54k PF) + 50% of 93458 (35,625: 21,375 HCI / 14,250 PF)
+    //    Total PhilHealth benefit entitled = 170,625 vs. 0 credited
+    expect(audit.philhealth_credited).toBe(0);
+    expect(audit.philhealth_coverage_total).toBe(170625);
+    expect(audit.case_rate_shortfall).toBe(170625);
+
+    // 5. Headline Total Billed = ₱350,000 (pre-discount ₱410,000 secondary), no double-subtraction of ₱60k:
+    //    Total Requested Adjustments = ₱110,000 + ₱170,625 = ₱280,625
+    //    Fair Balance Due = ₱350,000 - ₱280,625 = ₱69,375
+    expect(audit.gross_total).toBe(350000);
+    expect(audit.pre_discount_gross_total).toBe(410000);
+    expect(audit.actual_out_of_pocket).toBe(350000);
+    expect(audit.arithmetic_discrepancy ?? 0).toBe(0);
+    expect(audit.fair_out_of_pocket).toBe(69375);
+
+    // 6. Verify Negotiation Brief does NOT double PhilHealth Benefit (₱170,625 vs ₱0.00 credited, NOT ₱341,250)
+    const briefText = buildPlainTextNegotiationBrief(audit, {
+      representativeName: "Arazo, Edna C.",
+      relationship: "Patient",
+      contactInfo: "",
+      preparedDate: "December 2, 2026",
+      isSeniorOrPwd: false,
+      statutoryDiscountType: "regular",
+    });
+    expect(briefText).toContain("Total Billed (SOA Payable):         ₱350,000.00");
+    expect(briefText).not.toContain("410,000");
+    expect(briefText).not.toContain("Pre-discount gross");
+    expect(briefText).toContain("₱170,625.00 (vs. ₱0.00 credited on SOA)");
+    expect(briefText).not.toContain("341,250");
+    expect(briefText).toContain("₱280,625.00");
+    expect(briefText).toContain("₱69,375.00");
+
+    // 7. Historical procedure date note surfaced (2020-10-20 predates PC-2024-0037 effective 2025-01-01)
+    expect(
+      audit.flags.some(
+        (f) =>
+          f.type === "compliance_note" &&
+          f.title.includes("Procedure Date Precedes Matched Circular")
+      )
+    ).toBe(true);
+    expect(audit.negotiation_brief_summary).toContain("2020-10-20");
+  });
+
+  it("enforces NIRC Sec. 109(G) straight 20% on Senior Cath Lab supplies, guards PF from hospitalBundledVatInDiscount, and keeps footer math consistent", () => {
+    const seniorCathBill: ExtractedBillData = {
+      hospital_name:
+        "Manila Doctors Hospital - Cardiovascular Catheterization Laboratory",
+      patient_name: "Santos, Roberto M. 68/M",
+      patient_age: 68,
+      admission_date: "2025-05-10",
+      diagnosis_or_procedure: "Coronary angiogram + Angioplasty",
+      case_rate_codes_detected: [],
+      is_senior_or_pwd: true,
+      statutory_discount_type: "senior",
+      line_items: [
+        {
+          id: "item-1",
+          description: "2 pcs Drug Eluting stent",
+          category: "Medical Supplies",
+          quantity: 2,
+          unit_price: 65000,
+          total_amount: 130000,
+          discount_applied: 0,
+        },
+        {
+          id: "item-2",
+          description: "Professional Fee - Interventional Cardiologist",
+          category: "Professional Fees",
+          quantity: 1,
+          unit_price: 110000,
+          total_amount: 110000,
+          // Large discount exceeding 20% on PF must NEVER flip PF to vat_inclusive_goods
+          discount_applied: 35000,
+          balance: 75000,
+        },
+      ],
+      gross_total: 240000,
+      philhealth_total: 0,
+      senior_pwd_discount_total: 35000,
+      net_balance_due: 205000,
+    };
+
+    const audit = runAuditEngine(seniorCathBill, {
+      auditId: "senior-cath-lab-footer-consistency",
+      referencePackages: [],
+    });
+
+    // Cath Lab supplies are hospital-administered -> straight 20% (26,000), NOT / 1.12 (37,142.86)
+    expect(audit.line_items[0].vat_treatment).toBe("vat_exempt_service");
+    expect(audit.line_items[0].expected_statutory_relief).toBe(26000);
+
+    // Professional Fee is ALWAYS NIRC Sec. 109(G) vat_exempt_service -> straight 20% (22,000)
+    expect(audit.line_items[1].vat_treatment).toBe("vat_exempt_service");
+    expect(audit.line_items[1].expected_statutory_relief).toBe(22000);
+
+    // Footer reconciliation strictly satisfies: net_additional = max(0, total_entitled - already_credited)
+    expect(audit.statutory_reconciliation).toBeDefined();
+    expect(audit.statutory_reconciliation?.total_entitled).toBe(48000);
+    expect(audit.statutory_reconciliation?.already_credited).toBe(35000);
+    expect(audit.statutory_reconciliation?.net_additional).toBe(13000);
+    expect(audit.senior_pwd_savings).toBe(13000);
+    expect(audit.fair_out_of_pocket).toBe(192000);
+  });
+});
+
+// ============================================================================
+// Scenario 8: St. Mary's General Hospital - Batangas City (Typhoid Fever A01.0)
+// Juan Dela Cruz (Age 68 Senior), ₱39,000 gross, ₱13,000 old PhilHealth rate,
+// ₱5,200 + ₱2,785.71 = ₱7,985.71 statutory credit, ₱18,014.29 net balance due
+// ============================================================================
+describe("Scenario 8: St. Mary's General Hospital Typhoid SOA (A01.0, header ₱0.00 filtering & valid private facility lines)", () => {
+  const PKG_A010_2025: CatalogPackage = toCatalogPackage({
+    case_code: "A01.0",
+    procedure_keyword: "TYPHOID FEVER",
+    hci_fee: 13650,
+    prof_fee: 5850,
+    total_case_rate: 19500,
+    inclusive_items: [
+      "Hospital room, routine IV fluids, antibiotics, and typhoid laboratory workup",
+    ],
+    circular_id: "2024-0037",
+    circular_number: "PC-2024-0037",
+    effective_from: "2025-01-01",
+    effective_to: null,
+    is_verified: true,
+  });
+
+  it("drops ₱0.00 OCR header/diagnosis rows, keeps IV Fluids & Lab Workup as valid facility charges, and reconciles ₱11,514.29", () => {
+    const sanitized = sanitizeExtractedBill({
+      hospital_name: "ST. MARY'S GENERAL HOSPITAL - BATANGAS CITY",
+      patient_name: "Juan Dela Cruz (Age: 68 - Senior Citizen ID #SC-2026-8841)",
+      admission_date: "2026-11-15",
+      discharge_date: "2026-11-19",
+      primary_diagnosis: "Typhoid Fever",
+      diagnosis_or_procedure: "Typhoid Fever (ICD-10: A01.0)",
+      case_rate_codes_detected: ["A01.0"],
+      is_senior_or_pwd: true,
+      statutory_discount_type: "senior",
+      line_items: [
+        {
+          id: "1",
+          description: "Semi-Private Room & Board (4 days @ P2,500)",
+          category: "Room & Board",
+          quantity: 4,
+          unit_price: 2500,
+          total_amount: 10000,
+        },
+        {
+          id: "2",
+          description: "IV Fluids & Medications (Ceftriaxone, Paracetamol)",
+          category: "Drugs/Medicines",
+          quantity: 1,
+          unit_price: 12400,
+          total_amount: 12400,
+        },
+        {
+          id: "3",
+          description: "Laboratory & Blood Culture Workup",
+          category: "Laboratory/Diagnostics",
+          quantity: 1,
+          unit_price: 6600,
+          total_amount: 6600,
+        },
+        {
+          id: "4",
+          description: "Attending Physician Professional Fee",
+          category: "Professional Fees",
+          quantity: 1,
+          unit_price: 10000,
+          total_amount: 10000,
+        },
+        // Two hallucinated ₱0.00 OCR rows from SOA section & diagnosis headers
+        {
+          id: "5",
+          description: "5. Hospital charges:",
+          category: "Miscellaneous",
+          quantity: 1,
+          unit_price: 0,
+          total_amount: 0,
+        },
+        {
+          id: "6",
+          description: "6. Typhoid Fever",
+          category: "Miscellaneous",
+          quantity: 1,
+          unit_price: 0,
+          total_amount: 0,
+        },
+      ],
+      gross_total: 39000,
+      philhealth_total: 13000,
+      senior_pwd_discount_total: 7985.71, // 5,200.00 SC + 2,785.71 12% VAT
+      net_balance_due: 18014.29,
+    });
+
+    // Issue 1 fixed: exact 4 real charge lines remain (₱0.00 header & diagnosis rows stripped)
+    expect(sanitized.line_items).toHaveLength(4);
+    expect(sanitized.line_items.map((i) => i.description)).toEqual([
+      "Semi-Private Room & Board (4 days @ P2,500)",
+      "IV Fluids & Medications (Ceftriaxone, Paracetamol)",
+      "Laboratory & Blood Culture Workup",
+      "Attending Physician Professional Fee",
+    ]);
+    expect(sanitized.patient_age).toBe(68);
+    expect(sanitized.statutory_discount_type).toBe("senior");
+
+    const audit = runAuditEngine(sanitized, {
+      auditId: "st-marys-typhoid-a010",
+      referencePackages: [PKG_A010_2025],
+    });
+
+    // Issue 2 fixed: Lines 2 & 3 are valid private-hospital facility charges (out_of_pocket, 0 review_worthy, 0 ₱0 warnings)
+    expect(audit.line_items).toHaveLength(4);
+    for (const item of audit.line_items) {
+      expect(item.status).toBe("out_of_pocket");
+      expect(item.is_unbundled_overcharge).toBe(false);
+      expect(item.suggested_deduction).toBeUndefined();
+    }
+    expect(audit.disputed_overcharge_total).toBe(0);
+
+    // Main reconciled calculations: ₱19,500 A01.0 vs ₱13,000 credited = ₱6,500 shortfall; ₱11,514.29 reconciled balance
+    expect(audit.detected_case_packages.map((p) => p.code)).toEqual(["A01.0"]);
+    expect(audit.gross_total).toBe(39000);
+    expect(audit.actual_out_of_pocket).toBeCloseTo(18014.29, 2);
+    expect(audit.philhealth_credited).toBe(13000);
+    expect(audit.case_rate_shortfall).toBe(6500);
+    expect(audit.senior_pwd_savings).toBe(0);
+    expect(audit.fair_out_of_pocket).toBeCloseTo(11514.29, 2);
+
+    const briefText = buildPlainTextNegotiationBrief(audit, {
+      representativeName: "Juan Dela Cruz",
+      relationship: "Patient",
+      contactInfo: "",
+      preparedDate: "December 2, 2026",
+      isSeniorOrPwd: true,
+      statutoryDiscountType: "senior",
+    });
+    expect(briefText).toContain("Total Billed (SOA Payable):         ₱39,000.00");
+    expect(briefText).toContain("Hospital Stated Net Balance:        ₱18,014.29");
+    expect(briefText).toContain("₱19,500.00 (vs. ₱13,000.00 credited on SOA)");
+    expect(briefText).toContain("Total Identified Adjustments:       ₱6,500.00");
+    expect(briefText).toContain("₱11,514.29");
+  });
+
+  it("auto-detects Senior privilege from Age 68 / SC ID + credit rows and never turns ₱7,985.71 into a fake ₱7,990 payment (+₱4.29 error)", () => {
+    // Simulate fresh OCR where Gemini omitted is_senior_or_pwd and placed SC Discount + 12% VAT in credit rows
+    const sanitized = sanitizeExtractedBill({
+      hospital_name: "ST. MARY'S GENERAL HOSPITAL - BATANGAS CITY",
+      patient_name: "Juan Dela Cruz (Age: 68 - Senior Citizen ID #SC-2026-8841)",
+      admission_date: "2026-11-15",
+      discharge_date: "2026-11-19",
+      primary_diagnosis: "Typhoid Fever",
+      diagnosis_or_procedure: "Typhoid Fever (ICD-10: A01.0)",
+      case_rate_codes_detected: ["A01.0"],
+      is_senior_or_pwd: false,
+      statutory_discount_type: "regular",
+      line_items: [
+        {
+          id: "1",
+          description: "Semi-Private Room & Board (4 days @ P2,500)",
+          category: "Room & Board",
+          quantity: 4,
+          unit_price: 2500,
+          total_amount: 10000,
+        },
+        {
+          id: "2",
+          description: "IV Fluids & Medications (Ceftriaxone, Paracetamol)",
+          category: "Drugs/Medicines",
+          quantity: 1,
+          unit_price: 12400,
+          total_amount: 12400,
+        },
+        {
+          id: "3",
+          description: "Laboratory & Blood Culture Workup",
+          category: "Laboratory/Diagnostics",
+          quantity: 1,
+          unit_price: 6600,
+          total_amount: 6600,
+        },
+        {
+          id: "4",
+          description: "Attending Physician Professional Fee",
+          category: "Professional Fees",
+          quantity: 1,
+          unit_price: 10000,
+          total_amount: 10000,
+        },
+        {
+          id: "c1",
+          description: "Less: 20% Senior Citizen Discount (after PhilHealth)",
+          category: "Miscellaneous",
+          quantity: 1,
+          unit_price: 5200,
+          total_amount: 5200,
+        },
+        {
+          id: "c2",
+          description: "Less: 12% VAT Exemption",
+          category: "Miscellaneous",
+          quantity: 1,
+          unit_price: 2785.71,
+          total_amount: 2785.71,
+        },
+      ],
+      gross_total: 39000,
+      philhealth_total: 13000,
+      senior_pwd_discount_total: 0,
+      net_balance_due: 18014.29,
+    });
+
+    // Auto-detected Senior Citizen privilege & combined ₱7,985.71 statutory credit (NOT cash payment!)
+    expect(sanitized.patient_age).toBe(68);
+    expect(sanitized.statutory_discount_type).toBe("senior");
+    expect(sanitized.is_senior_or_pwd).toBe(true);
+    expect(sanitized.senior_pwd_discount_total).toBeCloseTo(7985.71, 2);
+    expect(sanitized.cash_or_hmo_payments_total).toBeUndefined();
+
+    // Auto-audit (no explicit override): resolves Senior, ₱7,985.71 statutory credit, ₱0 arithmetic error, ₱11,514.29 fair balance
+    const autoAudit = runAuditEngine(sanitized, {
+      auditId: "st-marys-auto-senior",
+      referencePackages: [PKG_A010_2025],
+    });
+    expect(autoAudit.statutory_discount_type).toBe("senior");
+    expect(autoAudit.statutory_reconciliation?.already_credited).toBeCloseTo(
+      7985.71,
+      2
+    );
+    expect(autoAudit.statutory_reconciliation?.cash_or_hmo_payments).toBe(0);
+    expect(autoAudit.arithmetic_discrepancy ?? 0).toBe(0);
+    expect(
+      autoAudit.flags.some((f) => f.type === "arithmetic_discrepancy")
+    ).toBe(false);
+    expect(autoAudit.case_rate_shortfall).toBe(6500);
+    expect(autoAudit.fair_out_of_pocket).toBeCloseTo(11514.29, 2);
+
+    // Even if manually forced to "regular", ₱7,985.71 must NEVER become a fake ₱7,990 payment (+₱4.29 error)
+    const manualRegularAudit = runAuditEngine(sanitized, {
+      auditId: "st-marys-manual-regular",
+      statutoryDiscountType: "regular",
+      referencePackages: [PKG_A010_2025],
+    });
+    expect(manualRegularAudit.arithmetic_discrepancy ?? 0).toBe(0);
+    expect(
+      manualRegularAudit.flags.some((f) => f.type === "arithmetic_discrepancy")
+    ).toBe(false);
+    expect(manualRegularAudit.case_rate_shortfall).toBe(6500);
+    expect(manualRegularAudit.fair_out_of_pocket).toBeCloseTo(11514.29, 2);
   });
 });

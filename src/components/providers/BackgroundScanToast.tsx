@@ -17,8 +17,20 @@ export function BackgroundScanToast() {
   const timerRef = useRef<number | null>(null);
 
   const isOnScanner = pathname === "/scanner";
+  const isOnTargetAudit =
+    Boolean(scanState.auditId) && pathname === `/audits/${scanState.auditId}`;
   const isVisible =
-    scanState.stage !== "idle" && !(isOnScanner && isBusy);
+    scanState.stage !== "idle" &&
+    !(isOnScanner && (isBusy || scanState.stage === "completed")) &&
+    !(isOnTargetAudit && scanState.stage === "completed");
+
+  // Once the user arrives on the completed audit page, clear the completed background scan notice
+  // so navigating back to Scan Hub opens cleanly for the next statement.
+  useEffect(() => {
+    if (isOnTargetAudit && scanState.stage === "completed") {
+      dismissNotice();
+    }
+  }, [isOnTargetAudit, scanState.stage, dismissNotice]);
 
   const clearTimer = () => {
     if (timerRef.current !== null) {

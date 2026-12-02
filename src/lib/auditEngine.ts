@@ -9,14 +9,23 @@ import type {
   EligibilitySnapshot,
   FacilityLevel,
   FacilityOwnership,
+  FacilityOwnershipSelection,
   MatchedCasePackage,
   PhilHealthContributorType,
+  StatutoryDiscountSelection,
   StatutoryDiscountType,
   StatutoryReconciliation,
   StatutoryRule,
 } from "@/types/audit";
 import { formatPHP } from "./utils";
-import { detectVatExemptFromDescription } from "./gemini";
+import {
+  detectVatExemptFromDescription,
+  inferFacilityOwnershipFromHospitalName,
+  isNonChargeableSoaRow,
+  isZeroAmountHeaderOrDiagnosisRow,
+  parseInlineCourtesyDiscount,
+  parsePatientAge,
+} from "./gemini";
 import {
   FACILITY_SERVICE_CATEGORIES,
   computeStatutoryRelief,
@@ -25,13 +34,14 @@ import {
   vatTreatmentFor,
 } from "./billingClassification";
 import {
-  bestPackageForDiagnosis,
   containsPhrase,
   findMatchingAlias,
+  matchPackagesForDiagnosis,
   normalizeText,
 } from "./itemMatcher";
 import {
   defaultAliasesForCode,
+  normalizeServiceDate,
   selectActivePackagesForDate,
   selectStatutoryRuleForDate,
   toCatalogPackage,
@@ -39,6 +49,23 @@ import {
 } from "./packageCatalog";
 
 export { toCatalogPackage, toMatchedPackage };
+
+export function normalizeStatutoryDiscountSelection(
+  value?: unknown,
+  fallbackIsSeniorOrPwd?: boolean
+): StatutoryDiscountSelection {
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "auto") return "auto";
+    if (normalized === "pwd") return "pwd";
+    if (normalized === "senior") return "senior";
+    if (normalized === "regular" || normalized === "none") return "regular";
+  }
+  if (typeof fallbackIsSeniorOrPwd === "boolean") {
+    return fallbackIsSeniorOrPwd ? "senior" : "regular";
+  }
+  return "auto";
+}
 
 export function normalizeStatutoryDiscountType(
   value?: unknown,
@@ -61,13 +88,13 @@ export const DEFAULT_ELIGIBILITY_SNAPSHOT: EligibilitySnapshot = {
   accommodation_type: "unknown",
   has_mdr_or_pin: true,
   facility_level: "unknown",
-  facility_ownership: "private",
+  facility_ownership: "auto",
   no_ward_bed_available: false,
 };
 
 export function normalizeEligibilitySnapshot(
   raw?: unknown,
-  fallbackFacilityOwnership: FacilityOwnership = "private"
+  fallbackFacilityOwnership: FacilityOwnershipSelection = "auto"
 ): EligibilitySnapshot {
   if (!raw || typeof raw !== "object") {
     return {
@@ -116,10 +143,13 @@ export function normalizeEligibilitySnapshot(
       ? (rec.facility_level as FacilityLevel)
       : "unknown";
 
-  const facility_ownership: FacilityOwnership =
-    rec.facility_ownership === "government" ||
-    rec.facility_ownership === "private"
-      ? rec.facility_ownership
+  const rawFacilityOwnership =
+    typeof rec.facility_ownership === "string"
+      ? rec.facility_ownership.trim().toLowerCase()
+      : undefined;
+  const facility_ownership: FacilityOwnershipSelection =
+    rawFacilityOwnership === "government" || rawFacilityOwnership === "private"
+      ? rawFacilityOwnership
       : fallbackFacilityOwnership;
 
   const no_ward_bed_available =
@@ -142,6 +172,20 @@ const LUMP_SUM_DEPARTMENT_PATTERN =
 
 function isLumpSumDepartmentCharge(description: string): boolean {
   return LUMP_SUM_DEPARTMENT_PATTERN.test((description || "").trim());
+}
+
+/**
+ * Matches described multi-item clinical/facility summary lines on private
+ * hospital medical confinements (e.g., `"IV Fluids & Medications (Ceftriaxone, Paracetamol)"`,
+ * `"Laboratory & Blood Culture Workup"`). On a non-NBB private admission, these
+ * are legitimate facility charges covered via the fixed PhilHealth Case Rate
+ * deduction rather than single-item unbundled surgical consumables.
+ */
+const PRIVATE_FACILITY_BUNDLE_PATTERN =
+  /^\s*(?:iv\s+fluids?\s*(?:&|and|\+)\s*(?:medications?|medicines?|drugs?)|(?:medications?|medicines?|drugs?)\s*(?:&|and|\+)\s*iv\s+fluids?|laborator(?:y|ies)\s*(?:&|and|\+)\s*[\w\s/-]*\bworkup\b|(?:clinical\s+)?(?:lab(?:oratory)?|diagnostic)\s+workup\b)/i;
+
+function isPrivateFacilityBundleSummary(description: string): boolean {
+  return PRIVATE_FACILITY_BUNDLE_PATTERN.test((description || "").trim());
 }
 
 /**
@@ -176,6 +220,15 @@ function normalizeCaseCode(raw: string): string {
  *   are subject to 12% VAT (`Billed / 1.12 * 0.80`), unless the specific item is
  *   already VAT-exempt under TRAIN/CREATE (`is_vat_exempt` / `detectVatExemptFromDescription`).
  */
+const HOSPITAL_PROCEDURE_FACILITY_PATTERN =
+  /\b(catheterization\s+lab(?:oratory)?|cath\s*lab|heart\s+institute|cardiovascular\s+center|surgical\s+center|operating\s+room|endoscopy\s+unit)\b/i;
+
+const HOSPITAL_INVASIVE_PROCEDURE_PATTERN =
+  /\b(angiogram|angiography|angioplasty|ptca|pci|catheterization|appendectomy|cholecystectomy|cesarean|caesarean|hysterectomy|laparotomy|cabg|coronary\s+bypass|stenting)\b/i;
+
+const HOSPITAL_INVASIVE_SUPPLY_PATTERN =
+  /\b(drug\s+eluting\s+stent|bare\s+metal\s+stent|ptca\s+balloon|ptca\s+wire|guiding\s+catheter|introducer\s+sheath|pacemaker|trocar|spinal\s+anesthesia)\b/i;
+
 function isInpatientConfinementBill(
   extracted: ExtractedBillData,
   normalizedLineItems: ExtractedBillData["line_items"],
@@ -220,6 +273,24 @@ function isInpatientConfinementBill(
     return true;
   }
 
+  // Hospital-administered interventional / surgical procedures (e.g., Cath Lab angiogram/angioplasty,
+  // coronary stenting, surgical procedures) are hospital services under NIRC Sec. 109(G), not retail pharmacy.
+  const facilityContext = `${extracted.hospital_name || ""} ${extracted.detected_document_type || ""}`;
+  if (HOSPITAL_PROCEDURE_FACILITY_PATTERN.test(facilityContext)) {
+    return true;
+  }
+  const clinicalContext = `${extracted.diagnosis_or_procedure || ""} ${extracted.primary_diagnosis || ""}`;
+  if (HOSPITAL_INVASIVE_PROCEDURE_PATTERN.test(clinicalContext)) {
+    return true;
+  }
+  if (
+    normalizedLineItems.some((item) =>
+      HOSPITAL_INVASIVE_SUPPLY_PATTERN.test(item.description || "")
+    )
+  ) {
+    return true;
+  }
+
   return false;
 }
 
@@ -232,8 +303,10 @@ function isInpatientConfinementBill(
 export interface AuditOptions {
   auditId: string;
   isSeniorOrPwdOverride?: boolean;
-  /** Mutually exclusive statutory privilege ('regular' | 'senior' | 'pwd' — no double-stacking per RA 9994 IRR). */
-  statutoryDiscountType?: StatutoryDiscountType;
+  /** Mutually exclusive statutory privilege ('auto' | 'regular' | 'senior' | 'pwd' — no double-stacking per RA 9994 IRR). */
+  statutoryDiscountType?: StatutoryDiscountSelection;
+  /** Optional explicit hospital ownership override ('auto' | 'private' | 'government'). */
+  facilityType?: FacilityOwnershipSelection;
   /** Packages from the `philhealth_packages` catalog (may omit `aliases` if mapped from UI state). */
   referencePackages?: Array<CatalogPackage | MatchedCasePackage>;
   /** Optional parameterized Senior/PWD statutory rule from `statutory_rules`. */
@@ -359,14 +432,18 @@ function matchPackages(
     if (matched.length > 0) return matched;
 
     for (const diag of diagnosisCandidates) {
-      const pkg = bestPackageForDiagnosis(diag, catalog);
-      if (pkg) add(pkg);
+      const hits = matchPackagesForDiagnosis(diag, catalog);
+      for (const pkg of hits) {
+        add(pkg);
+      }
       if (matched.length > 0) return matched;
     }
 
     if (diagnosisCandidates.length > 1) {
-      const pkg = bestPackageForDiagnosis(combinedDiagnosis, catalog);
-      if (pkg) add(pkg);
+      const hits = matchPackagesForDiagnosis(combinedDiagnosis, catalog);
+      for (const pkg of hits) {
+        add(pkg);
+      }
       if (matched.length > 0) return matched;
     }
   }
@@ -393,16 +470,75 @@ export function runAuditEngine(
     extracted.is_senior_or_pwd
   );
 
-  const resolvedDiscountType: StatutoryDiscountType =
+  // Guard against false Senior Citizen (60+) inference when the SOA explicitly prints
+  // an age under 60 (e.g. "Arazo, Edna C. 54/F") — including stale saved DB values passed
+  // through on re-analyze or page reload — unless explicit Senior/OSCA wording appears on
+  // the SOA. PWD (RA 10754) has no minimum age requirement and is always allowed.
+  const parsedPatientAge =
+    typeof extracted.patient_age === "number" &&
+    Number.isFinite(extracted.patient_age) &&
+    extracted.patient_age >= 0 &&
+    extracted.patient_age <= 120
+      ? Math.floor(extracted.patient_age)
+      : parsePatientAge(extracted.patient_name);
+  const hasExplicitSeniorLineOrHeaderText =
+    extracted.line_items.some((item) =>
+      /\b(senior(\s+citizens?)?|osca|ra\s*9994)\b/i.test(item.description || "")
+    ) ||
+    /\b(senior(\s+citizens?)?|osca|sc[\s#-]*\d|ra\s*9994)\b/i.test(
+      extracted.patient_name || ""
+    );
+  const hasExplicitPwdLineOrHeaderText =
+    extracted.line_items.some((item) =>
+      /\b(pwd(\s*id)?|persons?\s+with\s+disabilit(?:y|ies)|pdao|ra\s*10754)\b/i.test(
+        item.description || ""
+      )
+    ) ||
+    /\b(pwd(\s*id)?|persons?\s+with\s+disabilit(?:y|ies)|pdao|ra\s*10754)\b/i.test(
+      extracted.patient_name || ""
+    );
+  const isUnderageForSenior =
+    parsedPatientAge !== undefined &&
+    parsedPatientAge < 60 &&
+    !hasExplicitSeniorLineOrHeaderText;
+  const isOcrDetectedPwd =
+    extractedDiscountType === "pwd" || hasExplicitPwdLineOrHeaderText;
+  const isOcrDetectedSenior =
+    !isUnderageForSenior &&
+    !isOcrDetectedPwd &&
+    (extractedDiscountType === "senior" ||
+      (parsedPatientAge !== undefined && parsedPatientAge >= 60) ||
+      hasExplicitSeniorLineOrHeaderText ||
+      (extracted.senior_pwd_discount_total || 0) > 0);
+  const effectiveExtractedDiscountType: StatutoryDiscountType =
+    isOcrDetectedPwd
+      ? "pwd"
+      : isOcrDetectedSenior
+        ? "senior"
+        : "regular";
+
+  const requestedPrivilegeSelection: StatutoryDiscountSelection | undefined =
     options.statutoryDiscountType !== undefined
-      ? normalizeStatutoryDiscountType(options.statutoryDiscountType)
-      : options.isSeniorOrPwdOverride === false
-        ? "regular"
-        : options.isSeniorOrPwdOverride === true
-          ? extractedDiscountType !== "regular"
-            ? extractedDiscountType
-            : "senior"
-          : extractedDiscountType;
+      ? normalizeStatutoryDiscountSelection(options.statutoryDiscountType)
+      : undefined;
+
+  const rawResolvedDiscountType: StatutoryDiscountType =
+    requestedPrivilegeSelection === "auto"
+      ? effectiveExtractedDiscountType
+      : requestedPrivilegeSelection !== undefined
+        ? requestedPrivilegeSelection
+        : options.isSeniorOrPwdOverride === false
+          ? "regular"
+          : options.isSeniorOrPwdOverride === true
+            ? effectiveExtractedDiscountType !== "regular"
+              ? effectiveExtractedDiscountType
+              : "senior"
+            : effectiveExtractedDiscountType;
+
+  const resolvedDiscountType: StatutoryDiscountType =
+    rawResolvedDiscountType === "senior" && isUnderageForSenior
+      ? "regular"
+      : rawResolvedDiscountType;
 
   const isSeniorOrPwd = resolvedDiscountType !== "regular";
   const privilegeLabel =
@@ -415,20 +551,43 @@ export function runAuditEngine(
       : "Office for Senior Citizens Affairs (OSCA)";
 
   // Admission-date time travel: resolve active circulars by admission_date first
-  const serviceDate =
+  const rawExplicitServiceDate =
     extracted.admission_date ||
     extracted.discharge_date ||
-    extracted.statement_date ||
+    extracted.statement_date;
+  const serviceDate =
+    normalizeServiceDate(rawExplicitServiceDate) ||
+    rawExplicitServiceDate ||
     new Date().toISOString().slice(0, 10);
 
-  const fallbackFacilityOwnership: FacilityOwnership =
-    extracted.facility_ownership ?? "private";
+  const inferredFacilityOwnership: FacilityOwnership =
+    extracted.facility_ownership === "government" ||
+    extracted.facility_ownership === "private"
+      ? extracted.facility_ownership
+      : inferFacilityOwnershipFromHospitalName(extracted.hospital_name);
+  const explicitFacilityOverride: FacilityOwnership | undefined =
+    options.facilityType === "government" || options.facilityType === "private"
+      ? options.facilityType
+      : options.eligibilitySnapshot?.facility_ownership === "government" ||
+          options.eligibilitySnapshot?.facility_ownership === "private"
+        ? options.eligibilitySnapshot.facility_ownership
+        : undefined;
+  const baseEligibilityInput =
+    options.eligibilitySnapshot ?? extracted.eligibility_snapshot;
   const eligibilitySnapshot = normalizeEligibilitySnapshot(
-    options.eligibilitySnapshot ?? extracted.eligibility_snapshot,
-    fallbackFacilityOwnership
+    explicitFacilityOverride
+      ? {
+          ...(baseEligibilityInput ?? {}),
+          facility_ownership: explicitFacilityOverride,
+        }
+      : baseEligibilityInput,
+    inferredFacilityOwnership
   );
   const facilityOwnership: FacilityOwnership =
-    eligibilitySnapshot.facility_ownership ?? fallbackFacilityOwnership;
+    eligibilitySnapshot.facility_ownership === "government" ||
+    eligibilitySnapshot.facility_ownership === "private"
+      ? eligibilitySnapshot.facility_ownership
+      : inferredFacilityOwnership;
   const noWardBedAvailable = Boolean(eligibilitySnapshot.no_ward_bed_available);
   // Explicit `direct` contributors are NEVER NBB-eligible (even if Senior/PWD).
   // Only `indirect_nbb`, `lifetime`, or `unknown` + Senior/PWD (RA 10645 / RA 11228) qualify.
@@ -501,15 +660,139 @@ export function runAuditEngine(
 
   // Normalize line item categories up front so cost centers like "Emergency Room"
   // or "Operating Room" are never stranded in "Miscellaneous" on legacy saved bills.
-  const normalizedLineItems = extracted.line_items.map((item) => ({
-    ...item,
-    category: resolveBillingCategory(item.description, item.category),
-  }));
+  // Also normalize inline physician/hospital courtesy discounts defensively so callers
+  // bypassing `sanitizeExtractedBill` keep the printed net line amount (e.g. ₱110,000)
+  // and printed SOA total payables (e.g. ₱350,000) as headline `gross_total`, while
+  // recording `original_gross_amount` / `pre_discount_gross_total` only as secondary
+  // metadata and never subtracting the courtesy discount a second time.
+  let defensiveCourtesySum = 0;
+  let alreadyNetCourtesySum = 0;
+  const filteredRawLineItems = extracted.line_items.filter((rawItem) => {
+    const desc = String(rawItem?.description || "").trim();
+    if (isNonChargeableSoaRow(desc)) return false;
+    if (
+      isZeroAmountHeaderOrDiagnosisRow(
+        desc,
+        rawItem,
+        extracted.primary_diagnosis,
+        extracted.diagnosis_or_procedure
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
+  const normalizedLineItems = filteredRawLineItems.map((rawItem) => {
+    const item = {
+      ...rawItem,
+      category: resolveBillingCategory(rawItem.description, rawItem.category),
+    };
+    let courtesy = Math.max(0, round2(item.courtesy_discount || 0));
+    let originalGross =
+      typeof item.original_gross_amount === "number" &&
+      Number.isFinite(item.original_gross_amount) &&
+      item.original_gross_amount > 0
+        ? round2(item.original_gross_amount)
+        : undefined;
+    let discountApplied = Math.max(0, round2(item.discount_applied || 0));
+    let totalAmount = item.total_amount;
+    let unitPrice = item.unit_price;
+    let balance = item.balance;
+    let alreadyNetDiscount = Boolean(item.already_net_discount);
+
+    const netReference =
+      balance !== undefined && balance > 0 && balance < totalAmount
+        ? balance
+        : totalAmount;
+    const parsedCourtesy = parseInlineCourtesyDiscount(
+      item.description,
+      netReference
+    );
+    if (parsedCourtesy.isCourtesy) {
+      if (
+        parsedCourtesy.originalGross !== undefined &&
+        parsedCourtesy.courtesyDiscount !== undefined
+      ) {
+        courtesy = Math.max(courtesy, parsedCourtesy.courtesyDiscount);
+        originalGross = parsedCourtesy.originalGross;
+        alreadyNetDiscount = true;
+        const expectedNet = round2(parsedCourtesy.originalGross - courtesy);
+        if (
+          Math.abs(totalAmount - parsedCourtesy.originalGross) <= 1 &&
+          (balance === undefined || Math.abs(balance - expectedNet) <= 1)
+        ) {
+          totalAmount = expectedNet;
+          unitPrice =
+            item.quantity > 0 ? round2(totalAmount / item.quantity) : totalAmount;
+          balance = expectedNet;
+        } else if (Math.abs(totalAmount - expectedNet) <= 1) {
+          balance =
+            balance !== undefined ? Math.min(balance, totalAmount) : totalAmount;
+          unitPrice =
+            item.quantity > 0 ? round2(totalAmount / item.quantity) : totalAmount;
+        }
+        if (
+          discountApplied > 0 &&
+          (Math.abs(discountApplied - courtesy) <= 1 || !isSeniorOrPwd)
+        ) {
+          discountApplied = 0;
+        }
+      } else if (!isSeniorOrPwd && discountApplied > 0) {
+        courtesy = Math.max(courtesy, discountApplied);
+        discountApplied = 0;
+        if (balance !== undefined && Math.abs(balance - totalAmount) <= 1) {
+          alreadyNetDiscount = true;
+        }
+      }
+    }
+
+    if (courtesy > 0) {
+      defensiveCourtesySum = round2(defensiveCourtesySum + courtesy);
+      if (alreadyNetDiscount) {
+        alreadyNetCourtesySum = round2(alreadyNetCourtesySum + courtesy);
+      }
+    }
+
+    return {
+      ...item,
+      unit_price: unitPrice,
+      total_amount: totalAmount,
+      discount_applied: discountApplied,
+      ...(originalGross !== undefined && originalGross > totalAmount
+        ? { original_gross_amount: originalGross }
+        : {}),
+      ...(courtesy > 0 ? { courtesy_discount: courtesy } : {}),
+      ...(alreadyNetDiscount ? { already_net_discount: true } : {}),
+      ...(balance !== undefined ? { balance } : {}),
+    };
+  });
 
   const computedItemsGross = round2(
     normalizedLineItems.reduce((sum, i) => sum + i.total_amount, 0)
   );
-  const grossTotal = round2(extracted.gross_total || computedItemsGross);
+  const nonStatutoryDiscountTotal = round2(
+    Math.max(extracted.non_statutory_discount_total ?? 0, defensiveCourtesySum)
+  );
+  const unappliedNonStatutoryDiscount = Math.max(
+    0,
+    round2(nonStatutoryDiscountTotal - alreadyNetCourtesySum)
+  );
+  const rawGrossInput = round2(extracted.gross_total || 0);
+  // Keep `grossTotal` equal to the printed SOA payable/gross (e.g. ₱350,000) when inline
+  // courtesy discounts are already net on line items (normalizing legacy ₱410,000 inputs back to ₱350,000).
+  const grossTotal =
+    alreadyNetCourtesySum > 0 &&
+    rawGrossInput > 0 &&
+    Math.abs(rawGrossInput - computedItemsGross - alreadyNetCourtesySum) <= 1
+      ? computedItemsGross
+      : round2(rawGrossInput || computedItemsGross);
+  const preDiscountGrossTotal =
+    alreadyNetCourtesySum > 0
+      ? round2(grossTotal + alreadyNetCourtesySum)
+      : typeof extracted.pre_discount_gross_total === "number" &&
+          extracted.pre_discount_gross_total > grossTotal
+        ? round2(extracted.pre_discount_gross_total)
+        : undefined;
   const actualOutOfPocket = Math.max(
     0,
     round2(
@@ -520,7 +803,22 @@ export function runAuditEngine(
     extracted.cash_or_hmo_payments_total ?? 0
   );
   const philhealthDeductedTotal = round2(extracted.philhealth_total || 0);
-  const headerDiscountCredit = round2(extracted.senior_pwd_discount_total || 0);
+  const rawHeaderDiscountCredit = round2(
+    extracted.senior_pwd_discount_total || 0
+  );
+  const isMisclassifiedCourtesyHeaderCredit =
+    !isSeniorOrPwd &&
+    nonStatutoryDiscountTotal > 0 &&
+    Math.abs(rawHeaderDiscountCredit - nonStatutoryDiscountTotal) <= 1;
+  // Never treat a non-statutory courtesy discount as a statutory Senior/PWD header credit
+  const headerDiscountCredit = isSeniorOrPwd ? rawHeaderDiscountCredit : 0;
+  // If a real discount credit was printed on the SOA (e.g. ₱7,985.71) while privilege was
+  // manually toggled to "regular", still account for it in `computedNetBalance` so the legacy
+  // ten-peso cash payment heuristic never misclassifies it as a fake cash payment (+₱4.29 error).
+  const printedDiscountExcludedFromStatutory =
+    !isSeniorOrPwd && !isMisclassifiedCourtesyHeaderCredit
+      ? rawHeaderDiscountCredit
+      : 0;
 
   // When a bill already has ₱0.00 balance due and ₱0.00 cash/HMO paid (e.g., already
   // NBB zero-balance or 100% PhilHealth/charity covered), treat as settled/covered.
@@ -556,11 +854,38 @@ export function runAuditEngine(
         : sum;
     }, 0)
   );
+  const vatInclusiveGoodsTotal = round2(
+    normalizedLineItems.reduce((sum, item) => {
+      const eligible =
+        statutoryRule.eligible_categories.includes(item.category) ||
+        (statutoryRule.eligible_categories.includes("Room & Board") &&
+          FACILITY_SERVICE_CATEGORIES.has(item.category));
+      if (!eligible) return sum;
+      const alreadyExempt =
+        Boolean(item.is_vat_exempt) ||
+        detectVatExemptFromDescription(item.description);
+      const treatment = vatTreatmentFor(item.category, alreadyExempt);
+      return (
+        sum +
+        computeStatutoryRelief(
+          item.total_amount,
+          treatment,
+          statutoryRule.vat_divisor,
+          statutoryRule.discount_rate
+        )
+      );
+    }, 0)
+  );
+  // Only treat inpatient goods as VAT-inclusive if the SOA's own statutory credit
+  // actually matches the full VAT-inclusive relief ceiling (never inflate inpatient
+  // entitlement above NIRC Sec. 109(G) straight 20% to manufacture a phantom gap
+  // when the hospital already credited >= straight 20%).
   const soaHeaderShowsVatStripped =
     isSeniorOrPwd &&
     isInpatientConfinement &&
     hasNonExemptGoodsLine &&
-    headerDiscountCredit > straightDiscountAcrossEligible + 1;
+    headerDiscountCredit > straightDiscountAcrossEligible + 1 &&
+    headerDiscountCredit >= vatInclusiveGoodsTotal - 1;
 
   // Track lines flagged solely for per-line missing_statutory_discount so stale flags
   // can be cleanly suppressed when a summary-level SOA discount credit already covers them.
@@ -593,13 +918,17 @@ export function runAuditEngine(
     let expectedStatutoryRelief: number | undefined;
 
     // Check A: Fully covered or zero remaining balance
+    const unappliedCourtesyOnLine = item.already_net_discount
+      ? 0
+      : item.courtesy_discount || 0;
     const itemBalance =
       item.balance ??
       Math.max(
         0,
         item.total_amount -
           (item.philhealth_deducted || 0) -
-          (item.discount_applied || 0)
+          (item.discount_applied || 0) -
+          unappliedCourtesyOnLine
       );
     if (
       isAlreadyZeroBalanceBill ||
@@ -612,8 +941,11 @@ export function runAuditEngine(
 
     // Check B: Facility- & Room-Aware Anti-Unbundling (PhilHealth Circular No. 2017-0017 / NBB)
     const isLumpSumDept = isLumpSumDepartmentCharge(item.description);
+    const isPrivateFacilityBundle = isPrivateFacilityBundleSummary(
+      item.description
+    );
     if (!NEVER_UNBUNDLED.has(item.category) && itemBalance > 0) {
-      if (isNbbEligible && isLumpSumDept) {
+      if (isNbbEligible && (isLumpSumDept || isPrivateFacilityBundle)) {
         // Path A (Government NBB): Full anti-unbundling write-off for covered package departments
         status = "review_worthy";
         isUnbundled = true;
@@ -645,6 +977,10 @@ export function runAuditEngine(
         flagReason = `Lump-sum charge of ${formatPHP(itemBalance)} includes items or services typically bundled under PhilHealth Case Rate ${pkgLabel}. Because this is a non-NBB/private admission, we request an itemized charge slip breakdown to verify against duplicate or unadministered items.`;
         suggestedDeduction = 0;
         requestedAdjustment = 0;
+      } else if (!isNbbEligible && isPrivateFacilityBundle) {
+        // Path C (Private Hospital / Non-NBB described facility regimen, e.g. "IV Fluids & Medications (Ceftriaxone, Paracetamol)"
+        // or "Laboratory & Blood Culture Workup"): valid facility charge covered through the fixed PhilHealth
+        // Case Rate deduction rather than an unbundled single-item write-off. Keep as out_of_pocket with ₱0 dispute.
       } else {
         for (const pkg of matchedPackages) {
           const alias = findMatchingAlias(item.description, pkg.aliases);
@@ -699,12 +1035,23 @@ export function runAuditEngine(
         Boolean(item.is_vat_exempt) ||
         detectVatExemptFromDescription(item.description);
 
-      // If the hospital already applied a discount exceeding the straight 20% rate on a
-      // non-exempt item (meaning the hospital priced the line VAT-inclusive and bundled
-      // 12% VAT + partial 20% discount into `discount_applied`), evaluate VAT-inclusively.
+      // If the hospital already applied a discount between straight 20% and the
+      // VAT-inclusive 28.57% statutory relief ceiling (meaning the hospital priced
+      // the line VAT-inclusive and bundled 12% VAT + partial/full 20% discount into
+      // `discount_applied`), evaluate VAT-inclusively. NEVER trigger on Professional
+      // Fees (physician fees are inherently VAT-exempt under NIRC Sec. 109(G)) or
+      // on large non-statutory courtesy discounts exceeding the VAT+20% ceiling.
+      const vatInclusiveReliefCeiling = computeStatutoryRelief(
+        item.total_amount,
+        "vat_inclusive_goods",
+        statutoryRule.vat_divisor,
+        statutoryRule.discount_rate
+      );
       const hospitalBundledVatInDiscount =
+        item.category !== "Professional Fees" &&
         !alreadyVatExemptGoods &&
-        currentDiscount > item.total_amount * statutoryRule.discount_rate + 1;
+        currentDiscount > item.total_amount * statutoryRule.discount_rate + 1 &&
+        currentDiscount <= vatInclusiveReliefCeiling + 1;
 
       const treatGoodsAsVatExempt =
         alreadyVatExemptGoods ||
@@ -847,6 +1194,19 @@ export function runAuditEngine(
       flagReason = flagReason ?? "Manually flagged for review.";
     }
 
+    // Annotate already-net inline courtesy discounts cleanly (e.g. "Original PF ₱170,000.00 less ₱60,000.00 courtesy discount")
+    if (
+      !flagReason &&
+      item.already_net_discount &&
+      item.courtesy_discount &&
+      item.courtesy_discount > 0 &&
+      item.original_gross_amount &&
+      item.original_gross_amount > item.total_amount
+    ) {
+      const label = item.category === "Professional Fees" ? "PF" : "charge";
+      flagReason = `Original ${label} ${formatPHP(item.original_gross_amount)} less ${formatPHP(item.courtesy_discount)} courtesy discount (already reflected in ${formatPHP(item.total_amount)} net line amount).`;
+    }
+
     return {
       ...item,
       status,
@@ -873,9 +1233,14 @@ export function runAuditEngine(
   //     When both `headerDiscountCredit` and `lineDiscountSum` are positive, verify against
   //     `grossTotal - discount - philhealth - payments ≈ net_balance_due` so a statement-wide
   //     header total encompassing per-line discounts is never blindly double-counted.
-  const lineDiscountSum = round2(
-    normalizedLineItems.reduce((sum, i) => sum + (i.discount_applied || 0), 0)
-  );
+  const lineDiscountSum = isSeniorOrPwd
+    ? round2(
+        normalizedLineItems.reduce(
+          (sum, i) => sum + (i.discount_applied || 0),
+          0
+        )
+      )
+    : 0;
   let totalAlreadyCreditedDiscount: number;
   if (lineDiscountSum > 0 && headerDiscountCredit > 0) {
     if (Math.abs(headerDiscountCredit - lineDiscountSum) <= 1) {
@@ -885,7 +1250,10 @@ export function runAuditEngine(
       );
     } else {
       const netBeforeDiscount = round2(
-        grossTotal - philhealthDeductedTotal - explicitCashPayments
+        grossTotal -
+          unappliedNonStatutoryDiscount -
+          philhealthDeductedTotal -
+          explicitCashPayments
       );
       const headerErr = Math.abs(
         actualOutOfPocket -
@@ -928,7 +1296,11 @@ export function runAuditEngine(
   // 2a-ii. Arithmetic & Rounding Discrepancy Check on the Hospital's Stated Balance
   //        (Computed prior to Section 2b so `effectiveCashPayments` is included in `legalNetPayable`.)
   const balanceBeforePayments = round2(
-    grossTotal - totalAlreadyCreditedDiscount - philhealthDeductedTotal
+    grossTotal -
+      unappliedNonStatutoryDiscount -
+      totalAlreadyCreditedDiscount -
+      printedDiscountExcludedFromStatutory -
+      philhealthDeductedTotal
   );
 
   // Support both explicit `cash_or_hmo_payments_total` and legacy saved OCR records
@@ -955,7 +1327,9 @@ export function runAuditEngine(
 
   const computedNetBalance = round2(
     grossTotal -
+      unappliedNonStatutoryDiscount -
       totalAlreadyCreditedDiscount -
+      printedDiscountExcludedFromStatutory -
       effectiveCashPayments -
       philhealthDeductedTotal
   );
@@ -1014,7 +1388,10 @@ export function runAuditEngine(
     }
   };
 
-  if (isSeniorOrPwd && unallocatedHeaderCredit > 0) {
+  // Always reconcile statement-level statutory savings against `totalExpectedStatutoryRelief - totalAlreadyCreditedDiscount`
+  // so the Negotiation Brief footer (`Total Entitled - Already Credited = Net Additional`) is
+  // guaranteed internally consistent (including when credits sit on individual lines vs. footer).
+  if (isSeniorOrPwd && totalAlreadyCreditedDiscount > 0) {
     if (!hasLineLevelSequenceFlag) {
       estimatedSeniorSavings = Math.max(
         0,
@@ -1023,11 +1400,11 @@ export function runAuditEngine(
     }
 
     if (!hasLineLevelSequenceFlag && estimatedSeniorSavings <= 0.5) {
-      // Summary-level SOA discount credit fully covers line-level statutory entitlement:
+      // Existing SOA statutory credits fully cover line-level statutory entitlement:
       // suppress stale per-line missing_statutory_discount flags and statuses.
       estimatedSeniorSavings = 0;
       suppressStaleMissingStatutoryFlags(true);
-    } else {
+    } else if (unallocatedHeaderCredit > 0) {
       // Partial summary credit (e.g. CT-Scan ₱6,200 × 20% = ₱1,240.00 Senior Citizen Discount):
       // annotate any single line whose expected statutory relief matches the lump-sum SOA credit.
       for (const item of auditedItems) {
@@ -1268,6 +1645,37 @@ export function runAuditEngine(
     });
   }
 
+  // Surface a clear compliance note when an explicit historical admission/procedure date
+  // predates the earliest matched circular's `effective_from` (e.g. 2020-10-20 vs PC-2024-0037).
+  const parsedExplicitServiceDate = normalizeServiceDate(rawExplicitServiceDate);
+  const predatedCircularPackages = parsedExplicitServiceDate
+    ? claimablePackages.filter((pkg) => {
+        const pkgFrom = normalizeServiceDate(pkg.effective_from);
+        return Boolean(pkgFrom && parsedExplicitServiceDate < pkgFrom);
+      })
+    : [];
+  if (predatedCircularPackages.length > 0 && parsedExplicitServiceDate) {
+    const pkgNotes = predatedCircularPackages
+      .map((p) => {
+        const circ =
+          p.circular_number ??
+          (p.circular_id
+            ? /^PC-/i.test(p.circular_id)
+              ? p.circular_id.toUpperCase()
+              : `PC-${p.circular_id}`
+            : "current catalog circular");
+        return `${p.keyword} (${p.code}, ${circ}, effective ${p.effective_from})`;
+      })
+      .join("; ");
+    flags.push({
+      type: "compliance_note",
+      severity: "low",
+      title: "Procedure Date Precedes Matched Circular Effective Date",
+      description: `The bill's procedure/admission date (${parsedExplicitServiceDate}) predates the matched circular schedule for ${pkgNotes}. The displayed case rate uses the closest available catalog schedule as reference; verify the historical PhilHealth circular rate in effect on ${parsedExplicitServiceDate} with hospital billing / PhilHealth.`,
+      potential_savings: 0,
+    });
+  }
+
   const lineLevelHciDeducted = round2(
     normalizedLineItems
       .filter((i) => i.category !== "Professional Fees")
@@ -1280,14 +1688,19 @@ export function runAuditEngine(
   );
   const hasLineLevelSplit = lineLevelHciDeducted + lineLevelPfDeducted > 0;
 
-  // Compute actual net billable HCI & PF charges (after unbundled write-offs and statutory relief)
-  // so PhilHealth shortfalls never exceed actual billable charges in either bucket or overall.
+  // Compute actual net billable HCI & PF charges (after unbundled write-offs, courtesy discounts,
+  // and statutory relief) so PhilHealth shortfalls never exceed actual billable charges.
   const totalStatutoryOnBill = round2(
     totalAlreadyCreditedDiscount + estimatedSeniorSavings
   );
   const maxNetBillableAfterStatutory = Math.max(
     0,
-    round2(grossTotal - disputedOverchargeTotal - totalStatutoryOnBill)
+    round2(
+      grossTotal -
+        unappliedNonStatutoryDiscount -
+        disputedOverchargeTotal -
+        totalStatutoryOnBill
+    )
   );
   const maxClaimablePhilHealthAdditional = isAlreadyZeroBalanceBill
     ? 0
@@ -1307,13 +1720,16 @@ export function runAuditEngine(
     const item = normalizedLineItems[idx];
     const audited = auditedItems[idx];
     if (audited?.is_unbundled_overcharge) return 0;
+    const courtesyOnLine = item.already_net_discount
+      ? 0
+      : item.courtesy_discount || 0;
     const lineRelief = isSeniorOrPwd
       ? Math.max(
           audited?.expected_statutory_relief ?? 0,
           item.discount_applied || 0
         )
       : item.discount_applied || 0;
-    return Math.max(0, round2(item.total_amount - lineRelief));
+    return Math.max(0, round2(item.total_amount - courtesyOnLine - lineRelief));
   };
 
   const unitemizedGrossGap = Math.max(0, round2(grossTotal - computedItemsGross));
@@ -1459,9 +1875,14 @@ export function runAuditEngine(
 
   // Ensure applied PhilHealth and statutory deductions on the statement are reflected
   // in the baseline balance before subtracting newly flagged overcharges, statutory
-  // relief gaps, and HCI/PF case rate shortfalls.
+  // relief gaps, and HCI/PF case rate shortfalls. Never double-subtract an inline
+  // already-net discount when `actualOutOfPocket` is already net of line discounts.
+  const hasAlreadyNetLineDiscounts =
+    normalizedLineItems.some((i) => Boolean(i.already_net_discount)) ||
+    nonStatutoryDiscountTotal > 0;
   const effectiveHospitalDue =
     actualOutOfPocket >= grossTotal &&
+    !hasAlreadyNetLineDiscounts &&
     (philhealthDeductedTotal > 0 || totalAlreadyCreditedDiscount > 0)
       ? Math.max(
           0,
@@ -1542,6 +1963,21 @@ export function runAuditEngine(
     });
   }
 
+  // Safety invariant: never leave an auto-evaluated item in `review_worthy` with
+  // ₱0.00 potential savings (only manual overrides or items with positive savings qualify).
+  for (const item of auditedItems) {
+    if (
+      item.status === "review_worthy" &&
+      !item.is_manual_override &&
+      !(typeof item.suggested_deduction === "number" && item.suggested_deduction > 0)
+    ) {
+      item.status = "out_of_pocket";
+      item.suggested_deduction = undefined;
+      item.requested_adjustment = undefined;
+      item.flag_reason = undefined;
+    }
+  }
+
   const totalDisputable = round2(preNbbDisputable + nbbSavings);
   const fairOutOfPocket = Math.max(
     0,
@@ -1573,6 +2009,9 @@ export function runAuditEngine(
     negotiationBrief += `Identified Case Packages: ${matchedPackages.map((p) => `${p.keyword} (Case ${p.code} - ${formatPHP(p.total_rate)})`).join("; ")}\n`;
     if (rankedPackages.length > 1) {
       negotiationBrief += `PhilHealth 2nd Case Rate Rule: 100% of primary case rate ${rankedPackages[0].code} + 50% of second case rate ${rankedPackages[1].code} = ${formatPHP(totalPhilHealthRate)} expected benefit (maximum of two case rates per confinement).\n`;
+    }
+    if (predatedCircularPackages.length > 0 && parsedExplicitServiceDate) {
+      negotiationBrief += `Historical Date Notice: Procedure/admission date (${parsedExplicitServiceDate}) predates the active ${predatedCircularPackages[0].circular_number ?? "catalog"} circular schedule (effective ${predatedCircularPackages[0].effective_from}); confirm historical circular rate with PhilHealth/billing.\n`;
     }
     negotiationBrief += `\n`;
   }
@@ -1640,6 +2079,9 @@ export function runAuditEngine(
     patient_name: extracted.patient_name,
     statement_number: extracted.statement_number,
     gross_total: grossTotal,
+    ...(preDiscountGrossTotal !== undefined
+      ? { pre_discount_gross_total: preDiscountGrossTotal }
+      : {}),
     actual_out_of_pocket: actualOutOfPocket,
     fair_out_of_pocket: fairOutOfPocket,
     disputed_overcharge_total: disputedOverchargeTotal,
@@ -1652,6 +2094,7 @@ export function runAuditEngine(
       ? { statutory_reconciliation: statutoryReconciliation }
       : {}),
     philhealth_coverage_total: philhealthCoverageTotal,
+    philhealth_credited: philhealthDeductedTotal,
     senior_pwd_savings: estimatedSeniorSavings,
     statutory_discount_type: resolvedDiscountType,
     eligibility_snapshot: eligibilitySnapshot,

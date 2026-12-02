@@ -59,9 +59,13 @@ export type AuditTier =
 
 export type FacilityOwnership = "government" | "private";
 
+export type FacilityOwnershipSelection = "auto" | FacilityOwnership;
+
 export type EncounterType = "inpatient" | "outpatient" | "unknown";
 
 export type StatutoryDiscountType = "regular" | "senior" | "pwd";
+
+export type StatutoryDiscountSelection = "auto" | StatutoryDiscountType;
 
 export type PhilHealthContributorType =
   | "direct"
@@ -91,8 +95,8 @@ export interface EligibilitySnapshot {
   accommodation_type: AccommodationType;
   has_mdr_or_pin: boolean;
   facility_level: FacilityLevel;
-  /** Hospital ownership ('government' | 'private'); NBB Zero Co-Payment applies only to government facilities. */
-  facility_ownership?: FacilityOwnership;
+  /** Hospital ownership ('auto' | 'government' | 'private'); NBB Zero Co-Payment applies only to government facilities. */
+  facility_ownership?: FacilityOwnershipSelection;
   /** True when a government hospital had no basic/ward bed available at admission (NBB private-room exception). */
   no_ward_bed_available?: boolean;
 }
@@ -114,6 +118,12 @@ export interface ExtractedLineItem {
   philhealth_deducted?: number;
   discount_applied?: number;
   balance?: number;
+  /** Original pre-discount gross amount when an inline courtesy discount is already reflected in `total_amount` (e.g. ₱170,000 before ₱60,000 courtesy discount = ₱110,000 net). */
+  original_gross_amount?: number;
+  /** Non-statutory physician or hospital courtesy discount noted or deducted on the line (distinct from RA 9994 / RA 10754 statutory discounts). */
+  courtesy_discount?: number;
+  /** True when the printed `total_amount` on the SOA was already net of an inline discount. */
+  already_net_discount?: boolean;
   /** True when the line item is already VAT-exempt (e.g. TRAIN/CREATE VAT-exempt medicines), so 20% discount applies directly without dividing by 1.12. */
   is_vat_exempt?: boolean;
 }
@@ -196,6 +206,8 @@ export type AuditOverrides = Record<string, ItemOverride>;
 export interface ExtractedBillData {
   hospital_name: string;
   patient_name?: string;
+  /** Parsed patient age in years (e.g. 54 from "Arazo, Edna C. 54/F"), used to guard against false Senior Citizen (60+) inference. */
+  patient_age?: number;
   admission_date?: string;
   discharge_date?: string;
   statement_date?: string;
@@ -205,9 +217,13 @@ export interface ExtractedBillData {
   primary_diagnosis?: string;
   line_items: ExtractedLineItem[];
   gross_total: number;
+  /** Optional pre-discount gross total when inline courtesy discounts were already deducted on printed line items (e.g. ₱410,000 pre-discount vs. ₱350,000 printed total payables). */
+  pre_discount_gross_total?: number;
   philhealth_total: number;
   /** Senior/PWD discount already credited on the SOA (e.g. the "Senior Citizen Discount" row in the PAYMENT/CN column). */
   senior_pwd_discount_total: number;
+  /** Non-statutory hospital/physician courtesy, prompt-payment, or package discounts (never statutory Senior/PWD relief). */
+  non_statutory_discount_total?: number;
   /** Cash, deposit, HMO or guarantor payments already posted on the SOA (never chargeable line items). */
   cash_or_hmo_payments_total?: number;
   net_balance_due: number;
@@ -315,6 +331,8 @@ export interface AuditEngineResult {
   patient_name?: string;
   statement_number?: string;
   gross_total: number;
+  /** Optional pre-discount gross total when inline courtesy discounts were already deducted on printed line items (display as secondary footnote only). */
+  pre_discount_gross_total?: number;
   actual_out_of_pocket: number;
   fair_out_of_pocket: number;
   disputed_overcharge_total: number;
@@ -324,7 +342,10 @@ export interface AuditEngineResult {
   arithmetic_discrepancy?: number;
   /** Statutory discount vs. SOA credit reconciliation (present for Senior/PWD audits). */
   statutory_reconciliation?: StatutoryReconciliation;
+  /** Total PhilHealth benefit coverage (either credited on SOA or entitled case rate cap when ₱0 credited). */
   philhealth_coverage_total: number;
+  /** Actual PhilHealth deduction already credited on the printed SOA (0 when PhilHealth was not yet deducted). */
+  philhealth_credited?: number;
   senior_pwd_savings: number;
   statutory_discount_type: StatutoryDiscountType;
   eligibility_snapshot?: EligibilitySnapshot;

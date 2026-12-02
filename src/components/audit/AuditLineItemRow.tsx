@@ -112,7 +112,8 @@ export function AuditLineItemRow({
             {item.flag_reason}
           </p>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
-            {item.suggested_deduction ? (
+            {typeof item.suggested_deduction === "number" &&
+            item.suggested_deduction > 0 ? (
               <span className="text-slate-500">
                 Potential savings:{" "}
                 <span className="font-bold font-mono tabular-nums text-amber-700">

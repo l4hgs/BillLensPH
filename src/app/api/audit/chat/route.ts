@@ -233,7 +233,8 @@ export async function POST(req: NextRequest) {
               const eligibilitySnapshot = normalizeEligibilitySnapshot(
                 row.eligibility_snapshot ??
                   raw.eligibility_snapshot ??
-                  raw.ocr.eligibility_snapshot
+                  raw.ocr.eligibility_snapshot,
+                raw.ocr.facility_ownership ?? "auto"
               );
 
               const catalog = await loadCandidatePackagesForBill(supabase, {

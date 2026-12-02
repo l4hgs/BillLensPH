@@ -40,9 +40,14 @@ import type { Json } from "@/lib/supabase/database.types";
 import {
   DEFAULT_ELIGIBILITY_SNAPSHOT,
   normalizeEligibilitySnapshot,
+  normalizeStatutoryDiscountSelection,
   normalizeStatutoryDiscountType,
   runAuditEngine,
 } from "@/lib/auditEngine";
+import {
+  inferFacilityOwnershipFromHospitalName,
+  parsePatientAge,
+} from "@/lib/gemini";
 import { loadCandidatePackagesForBill } from "@/lib/packageCatalog";
 import {
   applyOverridesToBill,
@@ -58,7 +63,7 @@ import type {
   EligibilitySnapshot,
   ExtractedBillData,
   ItemOverride,
-  StatutoryDiscountType,
+  StatutoryDiscountSelection,
   StatutoryRule,
 } from "@/types/audit";
 
@@ -96,7 +101,7 @@ export default function AuditStudioPage({
 
   const [overrides, setOverrides] = useState<AuditOverrides>({});
   const [statutoryDiscountType, setStatutoryDiscountType] =
-    useState<StatutoryDiscountType>("regular");
+    useState<StatutoryDiscountSelection>("auto");
   const [eligibilitySnapshot, setEligibilitySnapshot] =
     useState<EligibilitySnapshot>(DEFAULT_ELIGIBILITY_SNAPSHOT);
   const toast = useToast();
@@ -108,7 +113,7 @@ export default function AuditStudioPage({
   };
 
   const handleApplyParamsModal = (
-    nextPrivilege: StatutoryDiscountType,
+    nextPrivilege: StatutoryDiscountSelection,
     nextEligibility: EligibilitySnapshot
   ) => {
     setStatutoryDiscountType(nextPrivilege);
@@ -141,13 +146,17 @@ export default function AuditStudioPage({
         });
         if (cancelled) return;
         let sampleOverrides: AuditOverrides = {};
-        let sampleDiscountType: StatutoryDiscountType =
+        let sampleDiscountType: StatutoryDiscountSelection =
           normalizeStatutoryDiscountType(
             sampleBill.statutory_discount_type,
             Boolean(sampleBill.is_senior_or_pwd)
           );
         let sampleEligibility: EligibilitySnapshot =
-          normalizeEligibilitySnapshot(sampleBill.eligibility_snapshot);
+          normalizeEligibilitySnapshot(
+            sampleBill.eligibility_snapshot,
+            sampleBill.facility_ownership ??
+              inferFacilityOwnershipFromHospitalName(sampleBill.hospital_name)
+          );
         try {
           const cached = sessionStorage.getItem(
             `billlens-sample-overrides-${id}`
@@ -156,12 +165,12 @@ export default function AuditStudioPage({
             const parsed = JSON.parse(cached) as {
               o?: AuditOverrides;
               s?: boolean;
-              d?: StatutoryDiscountType;
+              d?: StatutoryDiscountSelection;
               e?: EligibilitySnapshot;
             };
             if (isOverrides(parsed.o)) sampleOverrides = parsed.o;
             if (parsed.d) {
-              sampleDiscountType = normalizeStatutoryDiscountType(parsed.d);
+              sampleDiscountType = normalizeStatutoryDiscountSelection(parsed.d);
             } else if (typeof parsed.s === "boolean") {
               sampleDiscountType = parsed.s ? "senior" : "regular";
             }
@@ -212,24 +221,63 @@ export default function AuditStudioPage({
       const raw = (row.raw_extracted_data ?? {}) as Record<string, Json | undefined>;
       const loadedOcr = isExtractedBill(raw.ocr) ? raw.ocr : null;
       const loadedOverrides = isOverrides(raw.overrides) ? raw.overrides : {};
-      const loadedSenior =
+      const loadedSenior: boolean | undefined =
         typeof raw.is_senior_or_pwd === "boolean"
           ? raw.is_senior_or_pwd
-          : Boolean(loadedOcr?.is_senior_or_pwd);
-      const loadedDiscountType = normalizeStatutoryDiscountType(
-        raw.statutory_discount_type ?? loadedOcr?.statutory_discount_type,
-        loadedSenior
+          : typeof loadedOcr?.is_senior_or_pwd === "boolean"
+            ? loadedOcr.is_senior_or_pwd
+            : undefined;
+      const rawLoadedDiscountType: StatutoryDiscountSelection = loadedOcr
+        ? normalizeStatutoryDiscountSelection(
+            raw.statutory_discount_type ?? loadedOcr?.statutory_discount_type,
+            loadedSenior ?? false
+          )
+        : normalizeStatutoryDiscountSelection(
+            raw.statutory_discount_type,
+            loadedSenior
+          );
+      const loadedPatientAge =
+        typeof loadedOcr?.patient_age === "number" &&
+        Number.isFinite(loadedOcr.patient_age)
+          ? Math.floor(loadedOcr.patient_age)
+          : parsePatientAge(loadedOcr?.patient_name);
+      const loadedHasSeniorLine = (loadedOcr?.line_items ?? []).some((item) =>
+        /\b(senior(\s+citizens?)?|osca|ra\s*9994)\b/i.test(item.description || "")
       );
+      const loadedDiscountType: StatutoryDiscountSelection =
+        rawLoadedDiscountType === "senior" &&
+        loadedPatientAge !== undefined &&
+        loadedPatientAge < 60 &&
+        !loadedHasSeniorLine
+          ? "regular"
+          : rawLoadedDiscountType;
       const loadedEligibility = normalizeEligibilitySnapshot(
         (row as Record<string, unknown>).eligibility_snapshot ??
           raw.eligibility_snapshot ??
-          loadedOcr?.eligibility_snapshot
+          loadedOcr?.eligibility_snapshot,
+        loadedOcr
+          ? (loadedOcr.facility_ownership ??
+              inferFacilityOwnershipFromHospitalName(loadedOcr.hospital_name))
+          : "auto"
       );
 
+      const loadedDiagnosis = Array.from(
+        new Set(
+          [loadedOcr?.primary_diagnosis, loadedOcr?.diagnosis_or_procedure]
+            .map((s) => s?.trim())
+            .filter((s): s is string => Boolean(s))
+        )
+      ).join(" — ");
       const catalog = await loadCandidatePackagesForBill(supabase, {
         codes: loadedOcr?.case_rate_codes_detected,
-        diagnosisText:
-          loadedOcr?.primary_diagnosis || loadedOcr?.diagnosis_or_procedure,
+        diagnosisText: loadedDiagnosis || undefined,
+        serviceDate:
+          loadedOcr?.admission_date ||
+          loadedOcr?.discharge_date ||
+          loadedOcr?.statement_date,
+        lineItemDescriptions: (loadedOcr?.line_items ?? []).map(
+          (i) => i.description
+        ),
       });
 
       // Extract storage paths for bill images / PDFs
@@ -314,7 +362,6 @@ export default function AuditStudioPage({
     return runAuditEngine(applyOverridesToBill(ocr, overrides), {
       auditId: id,
       statutoryDiscountType,
-      isSeniorOrPwdOverride: statutoryDiscountType !== "regular",
       eligibilitySnapshot,
       referencePackages: packages,
       statutoryRule,
@@ -386,13 +433,13 @@ export default function AuditStudioPage({
     try {
       const snapshot = JSON.parse(savedSnapshot) as {
         o: AuditOverrides;
-        d?: StatutoryDiscountType;
+        d?: StatutoryDiscountSelection;
         s?: boolean;
         e?: EligibilitySnapshot;
       };
       setOverrides(snapshot.o);
       setStatutoryDiscountType(
-        normalizeStatutoryDiscountType(snapshot.d, snapshot.s)
+        normalizeStatutoryDiscountSelection(snapshot.d, snapshot.s)
       );
       setEligibilitySnapshot(normalizeEligibilitySnapshot(snapshot.e));
     } catch {
@@ -414,7 +461,7 @@ export default function AuditStudioPage({
           JSON.stringify({
             o: overrides,
             d: statutoryDiscountType,
-            s: statutoryDiscountType !== "regular",
+            s: result.statutory_discount_type !== "regular",
             e: eligibilitySnapshot,
           })
         );
@@ -433,19 +480,25 @@ export default function AuditStudioPage({
       return;
     }
 
+    const effectiveSavedDiscountType = result.statutory_discount_type;
+    const effectiveSavedEligibility: EligibilitySnapshot = {
+      ...eligibilitySnapshot,
+      facility_ownership: result.facility_ownership,
+    };
     const updatedRaw = {
       ...rawData,
       overrides: overrides as unknown as Json,
-      statutory_discount_type: statutoryDiscountType,
-      is_senior_or_pwd: statutoryDiscountType !== "regular",
-      eligibility_snapshot: eligibilitySnapshot as unknown as Json,
+      statutory_discount_type: effectiveSavedDiscountType,
+      is_senior_or_pwd: effectiveSavedDiscountType !== "regular",
+      eligibility_snapshot: effectiveSavedEligibility as unknown as Json,
     };
 
     const fullPayload = {
       hospital_name: result.hospital_name,
       total_billed: result.gross_total,
       estimated_out_of_pocket: result.fair_out_of_pocket,
-      eligibility_snapshot: eligibilitySnapshot as unknown as Json,
+      statutory_discount_type: effectiveSavedDiscountType,
+      eligibility_snapshot: effectiveSavedEligibility as unknown as Json,
       raw_extracted_data: updatedRaw,
       audit_results: result as unknown as Json,
     };
@@ -515,7 +568,9 @@ export default function AuditStudioPage({
         body: JSON.stringify({
           auditId: id,
           statutoryDiscountType,
-          isSeniorOrPwd: statutoryDiscountType !== "regular",
+          ...(statutoryDiscountType !== "auto"
+            ? { isSeniorOrPwd: statutoryDiscountType !== "regular" }
+            : {}),
           eligibilitySnapshot,
         }),
       });
@@ -608,11 +663,13 @@ export default function AuditStudioPage({
               <span className="whitespace-nowrap">
                 Privilege:{" "}
                 <strong className="font-semibold text-slate-900">
-                  {statutoryDiscountType === "senior"
-                    ? "Senior (60+)"
-                    : statutoryDiscountType === "pwd"
-                      ? "PWD (RA 10754)"
-                      : "Regular"}
+                  {statutoryDiscountType === "auto"
+                    ? "Auto"
+                    : statutoryDiscountType === "senior"
+                      ? "Senior (60+)"
+                      : statutoryDiscountType === "pwd"
+                        ? "PWD (RA 10754)"
+                        : "Regular"}
                 </strong>
               </span>
               <span className="text-slate-400" aria-hidden="true">
@@ -628,6 +685,19 @@ export default function AuditStudioPage({
                       : eligibilitySnapshot.contributor_type === "lifetime"
                         ? "Lifetime"
                         : "Auto"}
+                </strong>
+              </span>
+              <span className="text-slate-400" aria-hidden="true">
+                ·
+              </span>
+              <span className="whitespace-nowrap">
+                Facility:{" "}
+                <strong className="font-semibold text-slate-900">
+                  {eligibilitySnapshot.facility_ownership === "government"
+                    ? "Government"
+                    : eligibilitySnapshot.facility_ownership === "private"
+                      ? "Private"
+                      : "Auto"}
                 </strong>
               </span>
               <span className="text-slate-400" aria-hidden="true">
@@ -843,11 +913,19 @@ export default function AuditStudioPage({
             <span className="whitespace-nowrap">
               Privilege:{" "}
               <strong className="font-semibold text-slate-900">
-                {statutoryDiscountType === "senior"
-                  ? "Senior (60+)"
-                  : statutoryDiscountType === "pwd"
-                    ? "PWD (RA 10754)"
-                    : "Regular"}
+                {statutoryDiscountType === "auto"
+                  ? `Auto (${
+                      result.statutory_discount_type === "senior"
+                        ? "Senior (60+)"
+                        : result.statutory_discount_type === "pwd"
+                          ? "PWD (RA 10754)"
+                          : "Regular"
+                    })`
+                  : result.statutory_discount_type === "senior"
+                    ? "Senior (60+)"
+                    : result.statutory_discount_type === "pwd"
+                      ? "PWD (RA 10754)"
+                      : "Regular"}
               </strong>
             </span>
             <span className="text-slate-400" aria-hidden="true">
@@ -863,6 +941,24 @@ export default function AuditStudioPage({
                     : eligibilitySnapshot.contributor_type === "lifetime"
                       ? "Lifetime"
                       : "Auto"}
+              </strong>
+            </span>
+            <span className="text-slate-400" aria-hidden="true">
+              ·
+            </span>
+            <span className="whitespace-nowrap">
+              Facility:{" "}
+              <strong className="font-semibold text-slate-900">
+                {eligibilitySnapshot.facility_ownership === "auto" ||
+                !eligibilitySnapshot.facility_ownership
+                  ? `Auto (${
+                      result.facility_ownership === "government"
+                        ? "Government"
+                        : "Private"
+                    })`
+                  : result.facility_ownership === "government"
+                    ? "Government"
+                    : "Private"}
               </strong>
             </span>
             <span className="text-slate-400" aria-hidden="true">

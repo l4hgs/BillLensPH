@@ -27,9 +27,14 @@ import type { Json } from "@/lib/supabase/database.types";
 import {
   DEFAULT_ELIGIBILITY_SNAPSHOT,
   normalizeEligibilitySnapshot,
+  normalizeStatutoryDiscountSelection,
   normalizeStatutoryDiscountType,
   runAuditEngine,
 } from "@/lib/auditEngine";
+import {
+  inferFacilityOwnershipFromHospitalName,
+  parsePatientAge,
+} from "@/lib/gemini";
 import { loadCandidatePackagesForBill } from "@/lib/packageCatalog";
 import {
   applyOverridesToBill,
@@ -41,7 +46,7 @@ import type {
   CatalogPackage,
   EligibilitySnapshot,
   ExtractedBillData,
-  StatutoryDiscountType,
+  StatutoryDiscountSelection,
   StatutoryRule,
 } from "@/types/audit";
 
@@ -72,7 +77,7 @@ export default function NegotiationBriefPage({
   const [ocr, setOcr] = useState<ExtractedBillData | null>(null);
   const [overrides, setOverrides] = useState<AuditOverrides>({});
   const [statutoryDiscountType, setStatutoryDiscountType] =
-    useState<StatutoryDiscountType>("regular");
+    useState<StatutoryDiscountSelection>("auto");
   const [eligibilitySnapshot, setEligibilitySnapshot] =
     useState<EligibilitySnapshot>(DEFAULT_ELIGIBILITY_SNAPSHOT);
   const [packages, setPackages] = useState<CatalogPackage[]>([]);
@@ -126,13 +131,17 @@ export default function NegotiationBriefPage({
         });
         if (cancelled) return;
         let sampleOverrides: AuditOverrides = {};
-        let sampleDiscountType: StatutoryDiscountType =
+        let sampleDiscountType: StatutoryDiscountSelection =
           normalizeStatutoryDiscountType(
             sampleBill.statutory_discount_type,
             Boolean(sampleBill.is_senior_or_pwd)
           );
         let sampleEligibility: EligibilitySnapshot =
-          normalizeEligibilitySnapshot(sampleBill.eligibility_snapshot);
+          normalizeEligibilitySnapshot(
+            sampleBill.eligibility_snapshot,
+            sampleBill.facility_ownership ??
+              inferFacilityOwnershipFromHospitalName(sampleBill.hospital_name)
+          );
         try {
           const cached = sessionStorage.getItem(
             `billlens-sample-overrides-${id}`
@@ -141,12 +150,12 @@ export default function NegotiationBriefPage({
             const parsed = JSON.parse(cached) as {
               o?: AuditOverrides;
               s?: boolean;
-              d?: StatutoryDiscountType;
+              d?: StatutoryDiscountSelection;
               e?: EligibilitySnapshot;
             };
             if (isOverrides(parsed.o)) sampleOverrides = parsed.o;
             if (parsed.d) {
-              sampleDiscountType = normalizeStatutoryDiscountType(parsed.d);
+              sampleDiscountType = normalizeStatutoryDiscountSelection(parsed.d);
             } else if (typeof parsed.s === "boolean") {
               sampleDiscountType = parsed.s ? "senior" : "regular";
             }
@@ -199,20 +208,52 @@ export default function NegotiationBriefPage({
         typeof raw.is_senior_or_pwd === "boolean"
           ? raw.is_senior_or_pwd
           : Boolean(loadedOcr?.is_senior_or_pwd);
-      const loadedDiscountType = normalizeStatutoryDiscountType(
+      const rawLoadedDiscountType = normalizeStatutoryDiscountType(
         raw.statutory_discount_type ?? loadedOcr?.statutory_discount_type,
         loadedSenior
       );
+      const loadedPatientAge =
+        typeof loadedOcr?.patient_age === "number" &&
+        Number.isFinite(loadedOcr.patient_age)
+          ? Math.floor(loadedOcr.patient_age)
+          : parsePatientAge(loadedOcr?.patient_name);
+      const loadedHasSeniorLine = (loadedOcr?.line_items ?? []).some((item) =>
+        /\b(senior(\s+citizens?)?|osca|ra\s*9994)\b/i.test(item.description || "")
+      );
+      const loadedDiscountType: StatutoryDiscountSelection =
+        rawLoadedDiscountType === "senior" &&
+        loadedPatientAge !== undefined &&
+        loadedPatientAge < 60 &&
+        !loadedHasSeniorLine
+          ? "regular"
+          : rawLoadedDiscountType;
       const loadedEligibility = normalizeEligibilitySnapshot(
         (row as Record<string, unknown>).eligibility_snapshot ??
           raw.eligibility_snapshot ??
-          loadedOcr?.eligibility_snapshot
+          loadedOcr?.eligibility_snapshot,
+        loadedOcr
+          ? (loadedOcr.facility_ownership ??
+              inferFacilityOwnershipFromHospitalName(loadedOcr.hospital_name))
+          : "auto"
       );
 
+      const loadedDiagnosis = Array.from(
+        new Set(
+          [loadedOcr?.primary_diagnosis, loadedOcr?.diagnosis_or_procedure]
+            .map((s) => s?.trim())
+            .filter((s): s is string => Boolean(s))
+        )
+      ).join(" — ");
       const catalog = await loadCandidatePackagesForBill(supabase, {
         codes: loadedOcr?.case_rate_codes_detected,
-        diagnosisText:
-          loadedOcr?.primary_diagnosis || loadedOcr?.diagnosis_or_procedure,
+        diagnosisText: loadedDiagnosis || undefined,
+        serviceDate:
+          loadedOcr?.admission_date ||
+          loadedOcr?.discharge_date ||
+          loadedOcr?.statement_date,
+        lineItemDescriptions: (loadedOcr?.line_items ?? []).map(
+          (i) => i.description
+        ),
       });
 
       if (cancelled) return;
@@ -238,7 +279,6 @@ export default function NegotiationBriefPage({
     return runAuditEngine(applyOverridesToBill(ocr, overrides), {
       auditId: id,
       statutoryDiscountType,
-      isSeniorOrPwdOverride: statutoryDiscountType !== "regular",
       eligibilitySnapshot,
       referencePackages: packages,
       statutoryRule,
@@ -256,6 +296,10 @@ export default function NegotiationBriefPage({
     id,
   ]);
 
+  const resolvedDiscountType =
+    result?.statutory_discount_type ??
+    normalizeStatutoryDiscountType(statutoryDiscountType);
+
   const briefMeta: NegotiationBriefMeta = useMemo(
     () => ({
       representativeName: representativeName.trim(),
@@ -264,8 +308,8 @@ export default function NegotiationBriefPage({
       preparedDate,
       admissionDate: ocr?.admission_date,
       dischargeDate: ocr?.discharge_date,
-      isSeniorOrPwd: statutoryDiscountType !== "regular",
-      statutoryDiscountType,
+      isSeniorOrPwd: resolvedDiscountType !== "regular",
+      statutoryDiscountType: resolvedDiscountType,
     }),
     [
       representativeName,
@@ -274,7 +318,7 @@ export default function NegotiationBriefPage({
       preparedDate,
       ocr?.admission_date,
       ocr?.discharge_date,
-      statutoryDiscountType,
+      resolvedDiscountType,
     ]
   );
 

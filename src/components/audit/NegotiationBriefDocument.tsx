@@ -62,8 +62,10 @@ export function buildPlainTextNegotiationBrief(
     audit.senior_pwd_savings > 0;
   const facilityOwnership =
     audit.facility_ownership ??
-    audit.eligibility_snapshot?.facility_ownership ??
-    "private";
+    (audit.eligibility_snapshot?.facility_ownership === "government" ||
+    audit.eligibility_snapshot?.facility_ownership === "private"
+      ? audit.eligibility_snapshot.facility_ownership
+      : "private");
   const isGovernmentFacility = facilityOwnership === "government";
   const hasNbbEntitlement =
     audit.is_nbb_eligible === true ||
@@ -79,9 +81,21 @@ export function buildPlainTextNegotiationBrief(
       audit.detected_case_packages[0]?.circular_number ??
       audit.detected_case_packages[0]?.circular_id
   );
-  const hasPhilHealthAccounted =
-    (audit.statutory_reconciliation?.philhealth_deducted ?? 0) > 0 ||
-    (audit.case_rate_shortfall ?? 0) > 0;
+  const phShortfall = Math.max(0, audit.case_rate_shortfall ?? 0);
+  const phCredited =
+    audit.philhealth_credited !== undefined
+      ? audit.philhealth_credited
+      : audit.statutory_reconciliation?.philhealth_deducted !== undefined
+        ? audit.statutory_reconciliation.philhealth_deducted
+        : phShortfall > 0 &&
+            Math.abs(audit.philhealth_coverage_total - phShortfall) <= 1
+          ? 0
+          : audit.philhealth_coverage_total;
+  const phEntitled =
+    phShortfall > 0
+      ? Math.round((phCredited + phShortfall) * 100) / 100
+      : audit.philhealth_coverage_total;
+  const hasPhilHealthAccounted = phCredited > 0 || phShortfall > 0;
   const reconciledBalanceLabel =
     audit.reconciled_balance_label ||
     (hasPhilHealthAccounted
@@ -141,12 +155,12 @@ export function buildPlainTextNegotiationBrief(
     "Good day. On behalf of the patient named above, we respectfully request a line-item reconciliation of our Itemized Statement of Account (ISA) prior to final settlement, pursuant to PhilHealth All Case Rates (ACR) anti-unbundling guidelines and applicable statutory discounts.",
     "",
     "1. EXECUTIVE FINANCIAL SUMMARY",
-    `   • Total Gross Hospital Bill:          ${formatPHP(audit.gross_total)}`,
+    `   • Total Billed (SOA Payable):         ${formatPHP(audit.gross_total)}`,
     `   • Hospital Stated Net Balance:        ${formatPHP(audit.actual_out_of_pocket)}`,
     `   • PhilHealth Case Rate Benefit:       ${
-      audit.case_rate_shortfall && audit.case_rate_shortfall > 0
-        ? `${formatPHP(audit.philhealth_coverage_total + audit.case_rate_shortfall)} (vs. ${formatPHP(audit.philhealth_coverage_total)} credited on SOA)`
-        : formatPHP(audit.philhealth_coverage_total)
+      phShortfall > 0
+        ? `${formatPHP(phEntitled)} (vs. ${formatPHP(phCredited)} credited on SOA)`
+        : formatPHP(phEntitled)
     }`,
     `   • ${isPwd ? "PWD Statutory Savings (RA 10754):" : "Senior Citizen / PWD Savings:    "}   ${formatPHP(audit.senior_pwd_savings)}`,
     `   • Flagged Unbundled / Review Items:   ${formatPHP(audit.disputed_overcharge_total)}`,
@@ -261,8 +275,10 @@ export function NegotiationBriefDocument({
     audit.senior_pwd_savings > 0;
   const facilityOwnership =
     audit.facility_ownership ??
-    audit.eligibility_snapshot?.facility_ownership ??
-    "private";
+    (audit.eligibility_snapshot?.facility_ownership === "government" ||
+    audit.eligibility_snapshot?.facility_ownership === "private"
+      ? audit.eligibility_snapshot.facility_ownership
+      : "private");
   const isGovernmentFacility = facilityOwnership === "government";
   const hasNbbEntitlement =
     audit.is_nbb_eligible === true ||
@@ -278,10 +294,25 @@ export function NegotiationBriefDocument({
       audit.detected_case_packages[0]?.circular_number ??
       audit.detected_case_packages[0]?.circular_id
   );
+  const philhealthShortfall = Math.max(0, audit.case_rate_shortfall ?? 0);
+  const philhealthCredited =
+    audit.philhealth_credited !== undefined
+      ? audit.philhealth_credited
+      : ocr?.philhealth_total !== undefined
+        ? ocr.philhealth_total
+        : audit.statutory_reconciliation?.philhealth_deducted !== undefined
+          ? audit.statutory_reconciliation.philhealth_deducted
+          : philhealthShortfall > 0 &&
+              Math.abs(audit.philhealth_coverage_total - philhealthShortfall) <=
+                1
+            ? 0
+            : audit.philhealth_coverage_total;
+  const philhealthEntitled =
+    philhealthShortfall > 0
+      ? Math.round((philhealthCredited + philhealthShortfall) * 100) / 100
+      : audit.philhealth_coverage_total;
   const hasPhilHealthAccounted =
-    (ocr?.philhealth_total ??
-      audit.statutory_reconciliation?.philhealth_deducted ??
-      0) > 0 || (audit.case_rate_shortfall ?? 0) > 0;
+    philhealthCredited > 0 || philhealthShortfall > 0;
   const reconciledBalanceLabel =
     audit.reconciled_balance_label ||
     (hasPhilHealthAccounted
@@ -405,12 +436,12 @@ export function NegotiationBriefDocument({
         <div className="grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x print:divide-y-0 print:divide-x divide-slate-200/80 border-y border-slate-200/80 py-3.5 gap-3 sm:gap-0 print:gap-0">
           <div className="pr-3 sm:pr-4">
             <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-              Gross Billed
+              Total Billed
             </span>
             <span className="mt-1 block text-base sm:text-lg font-black text-slate-900 font-mono tabular-nums whitespace-nowrap">
               {formatPHP(audit.gross_total)}
             </span>
-            <span className="text-[11px] text-slate-500 tabular-nums">
+            <span className="block text-[11px] text-slate-500 tabular-nums">
               {audit.line_items.length} line items
             </span>
           </div>
@@ -420,18 +451,14 @@ export function NegotiationBriefDocument({
               PhilHealth Benefit
             </span>
             <span className="mt-1 block text-base sm:text-lg font-black text-[#2563EB] font-mono tabular-nums whitespace-nowrap">
-              {formatPHP(
-                audit.case_rate_shortfall && audit.case_rate_shortfall > 0
-                  ? audit.philhealth_coverage_total + audit.case_rate_shortfall
-                  : audit.philhealth_coverage_total
-              )}
+              {formatPHP(philhealthEntitled)}
             </span>
             <span className="text-[11px] text-slate-500">
-              {audit.case_rate_shortfall && audit.case_rate_shortfall > 0 ? (
+              {philhealthShortfall > 0 ? (
                 <>
                   vs.{" "}
                   <span className="font-mono tabular-nums">
-                    {formatPHP(audit.philhealth_coverage_total)}
+                    {formatPHP(philhealthCredited)}
                   </span>{" "}
                   credited
                 </>
@@ -534,12 +561,13 @@ export function NegotiationBriefDocument({
               No Unbundled or Disputed Line Items Flagged
             </p>
             <p className="mt-0.5 text-slate-600">
-              All extracted line items on this statement align with matched
-              PhilHealth case rate rules and applicable statutory discounts.
+              All extracted line items on this statement are valid facility or
+              professional charges. Any bill-level PhilHealth case rate or
+              statutory adjustments are reconciled below.
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto print:overflow-visible border-y border-slate-200/80">
+          <div className="overflow-x-auto print:overflow-visible border-t border-slate-200/80">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200/80 bg-slate-50/70 text-[10px] font-extrabold uppercase tracking-wider text-slate-500 print:bg-white">
@@ -603,101 +631,109 @@ export function NegotiationBriefDocument({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
 
-            {/* Single Final Non-Repeating Reconciliation Summary Footer */}
-            <div
-              className="print-avoid-break border-t-2 border-[#1E293B] bg-[#F3F4F6]/80 px-4 py-3 text-xs text-[#1E293B] print:bg-white"
-              style={{ breakInside: "avoid", pageBreakInside: "avoid" }}
-            >
-              <div className="space-y-1.5">
-                {hasStatutoryPrivilege && totalStatutoryEntitled > 0 && (
-                  <>
-                    <div className="flex items-center justify-between gap-4">
-                      <span className="font-semibold text-[#475569]">
-                        Total Statutory Discount Entitled (
-                        {isPwd ? "RA 10754" : "RA 9994"} / NIRC Sec. 109(G)):
-                      </span>
-                      <span className="font-mono tabular-nums font-semibold text-[#1E293B] whitespace-nowrap">
-                        -{formatPHP(totalStatutoryEntitled)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-4">
-                      <span className="font-semibold text-[#475569]">
-                        Less: Senior/PWD Discount Already Credited on SOA:
-                      </span>
-                      <span className="font-mono tabular-nums font-semibold text-[#475569] whitespace-nowrap">
-                        {alreadyCreditedStatutory > 0
-                          ? `+${formatPHP(alreadyCreditedStatutory)}`
-                          : formatPHP(0)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-4">
-                      <span className="font-bold text-[#1E293B]">
-                        Net Additional Statutory Adjustment Requested:
-                      </span>
-                      <span className="font-mono tabular-nums font-bold text-amber-900 whitespace-nowrap">
-                        -{formatPHP(audit.senior_pwd_savings)}
-                      </span>
-                    </div>
-                  </>
-                )}
-
-                {audit.disputed_overcharge_total > 0 && (
+        {(reviewItems.length > 0 || potentialSavings > 0) && (
+          <div
+            className="print-avoid-break border-t-2 border-b border-[#1E293B] bg-[#F3F4F6]/80 px-4 py-3 text-xs text-[#1E293B] print:bg-white"
+            style={{ breakInside: "avoid", pageBreakInside: "avoid" }}
+          >
+            <div className="space-y-1.5">
+              {hasStatutoryPrivilege && totalStatutoryEntitled > 0 && (
+                <>
                   <div className="flex items-center justify-between gap-4">
                     <span className="font-semibold text-[#475569]">
-                      Unbundled PhilHealth Case Rate Inclusions Flagged:
+                      Total Statutory Discount Entitled (
+                      {isPwd ? "RA 10754" : "RA 9994"} / NIRC Sec. 109(G)):
                     </span>
-                    <span className="font-mono tabular-nums font-semibold text-amber-900 whitespace-nowrap">
-                      -{formatPHP(audit.disputed_overcharge_total)}
+                    <span className="font-mono tabular-nums font-semibold text-[#1E293B] whitespace-nowrap">
+                      -{formatPHP(totalStatutoryEntitled)}
                     </span>
                   </div>
-                )}
 
-                {(audit.case_rate_shortfall ?? 0) > 0 && (
                   <div className="flex items-center justify-between gap-4">
                     <span className="font-semibold text-[#475569]">
-                      Under-Deducted PhilHealth Case Rate Shortfall:
+                      Less: Senior/PWD Discount Already Credited on SOA:
                     </span>
-                    <span className="font-mono tabular-nums font-semibold text-amber-900 whitespace-nowrap">
-                      -{formatPHP(audit.case_rate_shortfall ?? 0)}
+                    <span className="font-mono tabular-nums font-semibold text-[#475569] whitespace-nowrap">
+                      {alreadyCreditedStatutory > 0
+                        ? `+${formatPHP(alreadyCreditedStatutory)}`
+                        : formatPHP(0)}
                     </span>
                   </div>
-                )}
 
-                {(audit.arithmetic_discrepancy ?? 0) !== 0 && (
                   <div className="flex items-center justify-between gap-4">
-                    <span className="font-semibold text-[#475569]">
-                      SOA Arithmetic / Rounding Adjustment:
+                    <span className="font-bold text-[#1E293B]">
+                      Net Additional Statutory Adjustment Requested:
                     </span>
-                    <span className="font-mono tabular-nums font-semibold text-amber-900 whitespace-nowrap">
-                      -{formatPHP(Math.abs(audit.arithmetic_discrepancy ?? 0))}
+                    <span className="font-mono tabular-nums font-bold text-amber-900 whitespace-nowrap">
+                      -{formatPHP(audit.senior_pwd_savings)}
                     </span>
                   </div>
-                )}
+                </>
+              )}
 
-                <div className="flex items-center justify-between gap-4 border-t border-[#CBD5E1] pt-1.5 font-bold text-[#1E293B]">
-                  <span>
-                    Total Requested Billing &amp; Statutory Adjustments (Billed:{" "}
-                    <span className="font-mono tabular-nums">
-                      {formatPHP(
-                        reviewItems.reduce((sum, i) => sum + i.total_amount, 0)
-                      )}
-                    </span>
-                    ):
+              {audit.disputed_overcharge_total > 0 && (
+                <div className="flex items-center justify-between gap-4">
+                  <span className="font-semibold text-[#475569]">
+                    Unbundled PhilHealth Case Rate Inclusions Flagged:
                   </span>
-                  <span className="font-mono tabular-nums text-amber-900 whitespace-nowrap">
-                    -{formatPHP(potentialSavings)}
+                  <span className="font-mono tabular-nums font-semibold text-amber-900 whitespace-nowrap">
+                    -{formatPHP(audit.disputed_overcharge_total)}
                   </span>
                 </div>
+              )}
 
-                <div className="flex items-center justify-between gap-4 border-t border-[#CBD5E1] pt-1.5 font-black text-emerald-900">
-                  <span>{reconciledBalanceLabel}:</span>
-                  <span className="font-mono tabular-nums text-sm whitespace-nowrap">
-                    {formatPHP(audit.fair_out_of_pocket)}
+              {(audit.case_rate_shortfall ?? 0) > 0 && (
+                <div className="flex items-center justify-between gap-4">
+                  <span className="font-semibold text-[#475569]">
+                    Under-Deducted PhilHealth Case Rate Shortfall:
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold text-amber-900 whitespace-nowrap">
+                    -{formatPHP(audit.case_rate_shortfall ?? 0)}
                   </span>
                 </div>
+              )}
+
+              {(audit.arithmetic_discrepancy ?? 0) !== 0 && (
+                <div className="flex items-center justify-between gap-4">
+                  <span className="font-semibold text-[#475569]">
+                    SOA Arithmetic / Rounding Adjustment:
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold text-amber-900 whitespace-nowrap">
+                    -{formatPHP(Math.abs(audit.arithmetic_discrepancy ?? 0))}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-4 border-t border-[#CBD5E1] pt-1.5 font-bold text-[#1E293B]">
+                <span>
+                  Total Requested Billing &amp; Statutory Adjustments
+                  {reviewItems.length > 0 ? (
+                    <>
+                      {" "}
+                      (Billed:{" "}
+                      <span className="font-mono tabular-nums">
+                        {formatPHP(
+                          reviewItems.reduce((sum, i) => sum + i.total_amount, 0)
+                        )}
+                      </span>
+                      )
+                    </>
+                  ) : null}
+                  :
+                </span>
+                <span className="font-mono tabular-nums text-amber-900 whitespace-nowrap">
+                  -{formatPHP(potentialSavings)}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 border-t border-[#CBD5E1] pt-1.5 font-black text-emerald-900">
+                <span>{reconciledBalanceLabel}:</span>
+                <span className="font-mono tabular-nums text-sm whitespace-nowrap">
+                  {formatPHP(audit.fair_out_of_pocket)}
+                </span>
               </div>
             </div>
           </div>

@@ -14,7 +14,7 @@ import type { Json } from "@/lib/supabase/database.types";
 import type {
   AuditEngineResult,
   EligibilitySnapshot,
-  StatutoryDiscountType,
+  StatutoryDiscountSelection,
 } from "@/types/audit";
 
 export interface ScanPagePayload {
@@ -32,7 +32,7 @@ export interface ScanPagePayload {
 export interface ScanJobPayload {
   pages: ScanPagePayload[];
   hospitalName?: string;
-  statutoryDiscountType: StatutoryDiscountType;
+  statutoryDiscountType: StatutoryDiscountSelection;
   eligibilitySnapshot: EligibilitySnapshot;
   stagedAuditId?: string | null;
 }
@@ -350,7 +350,11 @@ export function ScanBackgroundProvider({
             storage_paths: uploadedFilesMeta.map((f) => f.path),
             files: uploadedFilesMeta as unknown as Json,
             statutory_discount_type: statutoryDiscountType,
-            is_senior_or_pwd: statutoryDiscountType !== "regular",
+            ...(statutoryDiscountType !== "auto"
+              ? {
+                  is_senior_or_pwd: statutoryDiscountType !== "regular",
+                }
+              : {}),
             eligibility_snapshot: eligibilitySnapshot as unknown as Json,
             uploaded_at: new Date().toISOString(),
           };
@@ -412,9 +416,18 @@ export function ScanBackgroundProvider({
           statusMessage: "Extracting line items with Gemini Vision OCR...",
         }));
 
+        // Always pass statutoryDiscountType ('auto' | 'regular' | 'senior' | 'pwd')
+        // and eligibilitySnapshot (with facility_ownership 'auto' | 'private' | 'government').
+        // Omit legacy boolean isSeniorOrPwd when 'auto' so Gemini Vision + auditEngine
+        // can auto-detect Senior (60+) / PWD from the SOA, while explicit 'regular'/'senior'/'pwd'
+        // acts as a manual override.
         let ocrPayload: Record<string, unknown> = {
           statutoryDiscountType,
-          isSeniorOrPwd: statutoryDiscountType !== "regular",
+          ...(statutoryDiscountType !== "auto"
+            ? {
+                isSeniorOrPwd: statutoryDiscountType !== "regular",
+              }
+            : {}),
           eligibilitySnapshot,
         };
 

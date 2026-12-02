@@ -5,15 +5,18 @@ import { createPortal } from "react-dom";
 import { Info, X } from "lucide-react";
 import { SelectMenu } from "@/components/ui/select-menu";
 import { cn } from "@/lib/utils";
-import type { EligibilitySnapshot, StatutoryDiscountType } from "@/types/audit";
+import type {
+  EligibilitySnapshot,
+  StatutoryDiscountSelection,
+} from "@/types/audit";
 
 export interface AuditParametersModalProps {
   open: boolean;
-  privilege: StatutoryDiscountType;
+  privilege: StatutoryDiscountSelection;
   eligibility: EligibilitySnapshot;
   onClose: () => void;
   onApply: (
-    nextPrivilege: StatutoryDiscountType,
+    nextPrivilege: StatutoryDiscountSelection,
     nextEligibility: EligibilitySnapshot
   ) => void;
   subtitle?: string;
@@ -35,7 +38,7 @@ export function AuditParametersModal({
   applyLabel = "Apply & Recalculate",
 }: AuditParametersModalProps) {
   const [draftPrivilege, setDraftPrivilege] =
-    useState<StatutoryDiscountType>(privilege);
+    useState<StatutoryDiscountSelection>(privilege);
   const [draftEligibility, setDraftEligibility] =
     useState<EligibilitySnapshot>(eligibility);
 
@@ -108,10 +111,11 @@ export function AuditParametersModal({
             <div
               role="radiogroup"
               aria-label="Patient Statutory Privilege"
-              className="grid grid-cols-3 p-1 rounded-xl bg-slate-100/80 border border-slate-200/60 gap-1"
+              className="grid grid-cols-2 sm:grid-cols-4 p-1 rounded-xl bg-slate-100/80 border border-slate-200/60 gap-1"
             >
               {(
                 [
+                  { id: "auto", label: "Auto" },
                   { id: "regular", label: "Regular" },
                   { id: "senior", label: "Senior Citizen (60+)" },
                   { id: "pwd", label: "PWD (RA 10754)" },
@@ -139,9 +143,9 @@ export function AuditParametersModal({
               })}
             </div>
             <p className="hidden sm:block text-[11px] text-slate-500 leading-relaxed">
-              RA 9994 / RA 10754 &amp; PhilHealth Advisory 2023-0036: Senior/PWD
-              claim one 20% discount + 12% VAT exemption deducted before
-              PhilHealth.
+              Auto detects Senior/PWD status from the SOA; RA 9994 / RA 10754
+              &amp; PhilHealth Advisory 2023-0036 grant one 20% discount + 12%
+              VAT exemption deducted before PhilHealth.
             </p>
           </div>
 
@@ -157,17 +161,17 @@ export function AuditParametersModal({
               <div
                 role="radiogroup"
                 aria-label="Facility Type"
-                className="grid grid-cols-2 p-1 rounded-xl bg-slate-100/80 border border-slate-200/60 gap-1"
+                className="grid grid-cols-3 p-1 rounded-xl bg-slate-100/80 border border-slate-200/60 gap-1"
               >
                 {(
                   [
+                    { id: "auto", label: "Auto" },
                     { id: "private", label: "Private Hospital" },
                     { id: "government", label: "Government Hospital" },
                   ] as const
                 ).map((opt) => {
                   const isSelected =
-                    (draftEligibility.facility_ownership ?? "private") ===
-                    opt.id;
+                    (draftEligibility.facility_ownership ?? "auto") === opt.id;
                   return (
                     <button
                       key={opt.id}
@@ -185,7 +189,7 @@ export function AuditParametersModal({
                         }))
                       }
                       className={cn(
-                        "cursor-pointer min-h-[44px] rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]",
+                        "cursor-pointer min-h-[44px] rounded-lg px-1.5 sm:px-2.5 py-1.5 text-[11px] sm:text-xs leading-tight font-semibold transition-all motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]",
                         isSelected
                           ? "bg-white text-slate-900 font-bold shadow-xs border border-slate-200/80"
                           : "text-slate-600 hover:text-slate-900 hover:bg-white/50"
@@ -197,7 +201,8 @@ export function AuditParametersModal({
                 })}
               </div>
               <p className="hidden sm:block text-[11px] text-slate-500 leading-relaxed">
-                No Balance Billing (₱0.00 co-pay) and Malasakit Center (RA 11463)
+                Auto infers Private vs. Government from the hospital header. No
+                Balance Billing (₱0.00 co-pay) and Malasakit Center (RA 11463)
                 apply exclusively to Government / DOH / LGU hospitals.
               </p>
             </div>
@@ -295,7 +300,7 @@ export function AuditParametersModal({
                 })}
               </div>
 
-              {(draftEligibility.facility_ownership ?? "private") ===
+              {(draftEligibility.facility_ownership ?? "auto") ===
                 "government" &&
                 draftEligibility.accommodation_type === "non_basic_private" && (
                   <label className="mt-2 flex items-start gap-3 min-h-[44px] rounded-xl border border-slate-200/90 bg-slate-50/70 px-3 py-2.5 cursor-pointer hover:bg-slate-50 transition-colors">

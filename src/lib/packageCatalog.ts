@@ -1225,8 +1225,10 @@ const BROAD_CLINICAL_TOKENS = new Set([
 ]);
 
 /**
- * Common Philippine/British clinical spelling variants mapped to canonical ACR
- * search equivalents so terms like "Caesarean" match "Cesarean" packages.
+ * Common Philippine/British clinical spelling & Cath Lab morphological variants
+ * mapped to canonical ACR search equivalents so terms like "Caesarean" match
+ * "Cesarean" and "Coronary angiogram + Angioplasty" matches both "Coronary
+ * Angiography" (`93458`) and "Percutaneous Coronary Intervention (PCI / Angioplasty)" (`92920`).
  */
 const CLINICAL_SPELLING_VARIANTS: Record<string, string[]> = {
   caesarean: ["caesarean", "cesarean"],
@@ -1240,6 +1242,13 @@ const CLINICAL_SPELLING_VARIANTS: Record<string, string[]> = {
   oedema: ["oedema", "edema"],
   paediatric: ["paediatric", "pediatric"],
   gynaecologic: ["gynaecologic", "gynecologic"],
+  angiogram: ["angiogram", "angiography"],
+  angiograms: ["angiography", "angiogram"],
+  angiography: ["angiography", "angiogram"],
+  angioplasty: ["angioplasty", "percutaneous coronary intervention", "pci", "ptca"],
+  ptca: ["ptca", "angioplasty", "percutaneous coronary intervention", "pci"],
+  pci: ["pci", "angioplasty", "percutaneous coronary intervention"],
+  "cath lab": ["cath lab", "cardiac catheterization"],
 };
 
 const LINE_ITEM_PROCEDURE_SUFFIX =
@@ -1528,11 +1537,11 @@ function extractEmbeddedCaseCodes(text?: string | null): string[] {
 
 function extractClinicalPhrases(
   diagnosisText?: string | null,
-  maxPhrases = 3
+  maxPhrases = 5
 ): string[] {
   if (!diagnosisText || !diagnosisText.trim()) return [];
   const segments = diagnosisText
-    .split(/[,;/\n—–()]+|\s+-\s+/)
+    .split(/[,;+&\n—–()]+|\s+-\s+|\/+/)
     .map((s) => s.trim())
     .filter(Boolean);
 
@@ -1575,6 +1584,13 @@ function extractClinicalPhrases(
   return phrases.slice(0, maxPhrases);
 }
 
+const SINGLE_TOKEN_SYNONYMS: Record<string, string[]> = {
+  angiogram: ["angiogram", "angiography"],
+  angiograms: ["angiography", "angiogram"],
+  ptca: ["ptca", "angioplasty", "pci"],
+  angioplasty: ["angioplasty", "pci"],
+};
+
 export function extractClinicalSearchTokens(
   diagnosisText?: string | null,
   maxTokens = 6
@@ -1598,8 +1614,17 @@ export function extractClinicalSearchTokens(
     if (BROAD_CLINICAL_TOKENS.has(token)) {
       broadTokens.push(token);
     } else {
-      specificTokens.push(token);
+      const synonyms = SINGLE_TOKEN_SYNONYMS[token];
+      if (synonyms) {
+        specificTokens.push(...synonyms);
+      } else {
+        specificTokens.push(token);
+      }
     }
+  }
+
+  if (/\bcath\s*lab\b|\bcatheterization\s+lab/i.test(diagnosisText)) {
+    specificTokens.push("catheterization");
   }
 
   const chosen = specificTokens.length > 0 ? specificTokens : broadTokens;

@@ -25,7 +25,7 @@ import type {
   ScannedPage,
   PipelineStage,
   AuditEngineResult,
-  StatutoryDiscountType,
+  StatutoryDiscountSelection,
   EligibilitySnapshot,
 } from "@/types/audit";
 
@@ -83,7 +83,7 @@ export default function ScannerPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [stagedAuditId, setStagedAuditId] = useState<string | null>(null);
   const [statutoryDiscountType, setStatutoryDiscountType] =
-    useState<StatutoryDiscountType>("regular");
+    useState<StatutoryDiscountSelection>("auto");
   const [eligibilitySnapshot, setEligibilitySnapshot] =
     useState<EligibilitySnapshot>(DEFAULT_ELIGIBILITY_SNAPSHOT);
   const [ocrAuditResult, setOcrAuditResult] = useState<AuditEngineResult | null>(null);
@@ -105,13 +105,13 @@ export default function ScannerPage() {
       scanState.stage === "error";
   }, [isBackgroundBusy, scanState.stage]);
 
-  // Synchronize when background scan finishes
+  // Immediately transfer to the Audit Studio once a scan completes (no abrupt summary flash)
   useEffect(() => {
     if (scanState.stage === "completed" && scanState.auditId) {
-      const timer = setTimeout(() => {
-        router.push(`/audits/${scanState.auditId}`);
-      }, 1000);
-      return () => clearTimeout(timer);
+      const targetPath = scanState.auditId.startsWith("audit-")
+        ? "/audits"
+        : `/audits/${scanState.auditId}`;
+      router.replace(targetPath);
     }
   }, [scanState.stage, scanState.auditId, router]);
 
@@ -308,8 +308,11 @@ export default function ScannerPage() {
       stagedAuditId,
     });
 
-    if (resolvedId && !resolvedId.startsWith("audit-")) {
-      router.push(`/audits/${resolvedId}`);
+    if (resolvedId) {
+      const targetPath = resolvedId.startsWith("audit-")
+        ? "/audits"
+        : `/audits/${resolvedId}`;
+      router.replace(targetPath);
     }
   };
 
@@ -405,7 +408,7 @@ export default function ScannerPage() {
           onBrowseFiles={() => fileInputRef.current?.click()}
           onTakePhoto={() => cameraInputRef.current?.click()}
           onRemovePage={handleRemovePage}
-          isAuditComplete={Boolean(ocrAuditResult ?? scanState.completedResult)}
+          isAuditComplete={false}
         />
       </div>
 

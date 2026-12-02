@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_ELIGIBILITY_SNAPSHOT,
+  normalizeEligibilitySnapshot,
+  normalizeStatutoryDiscountSelection,
   normalizeStatutoryDiscountType,
   runAuditEngine,
 } from "@/lib/auditEngine";
@@ -1857,5 +1860,181 @@ describe("Versioned packages & Multi-page OCR merge", () => {
     expect(audit.case_rate_shortfall).toBe(46800);
     expect(audit.disputed_overcharge_total).toBe(0);
     expect(audit.fair_out_of_pocket).toBeCloseTo(16200, 2);
+  });
+
+  it("defaults privilege and facility_ownership to 'auto', auto-detects Senior/PWD/facility, and honors explicit overrides", () => {
+    expect(DEFAULT_ELIGIBILITY_SNAPSHOT.facility_ownership).toBe("auto");
+    expect(normalizeEligibilitySnapshot(undefined).facility_ownership).toBe(
+      "auto"
+    );
+    expect(normalizeStatutoryDiscountSelection(undefined)).toBe("auto");
+    expect(normalizeStatutoryDiscountSelection("auto")).toBe("auto");
+    expect(normalizeStatutoryDiscountSelection("regular")).toBe("regular");
+    expect(normalizeStatutoryDiscountSelection("senior")).toBe("senior");
+    expect(normalizeStatutoryDiscountSelection("pwd")).toBe("pwd");
+
+    // 1. St. Mary's General Hospital (Age: 68 – Senior Citizen ID #SC-2026-8841)
+    const stMarysSanitized = sanitizeExtractedBill({
+      hospital_name: "St. Mary's General Hospital",
+      patient_name: "Dela Cruz, Roberto (Age: 68 – Senior Citizen ID #SC-2026-8841)",
+      admission_date: "2026-03-10",
+      discharge_date: "2026-03-13",
+      case_rate_codes_detected: [],
+      line_items: [
+        {
+          id: "item-1",
+          description: "Private Room Accommodation (3 days)",
+          category: "Room & Board",
+          quantity: 3,
+          unit_price: 4000,
+          total_amount: 12000,
+        },
+        {
+          id: "item-2",
+          description: "Laboratory & Blood Work",
+          category: "Laboratory/Diagnostics",
+          quantity: 1,
+          unit_price: 8000,
+          total_amount: 8000,
+        },
+      ],
+      gross_total: 20000,
+      philhealth_total: 0,
+      senior_pwd_discount_total: 0,
+      net_balance_due: 20000,
+    });
+    expect(stMarysSanitized.patient_age).toBe(68);
+    expect(stMarysSanitized.statutory_discount_type).toBe("senior");
+    expect(stMarysSanitized.facility_ownership).toBe("private");
+
+    // Privilege: Auto + Facility: Auto -> resolves to Senior (60+) & Private
+    const stMarysAuto = runAuditEngine(stMarysSanitized, {
+      auditId: "st-marys-auto",
+      statutoryDiscountType: "auto",
+      eligibilitySnapshot: DEFAULT_ELIGIBILITY_SNAPSHOT,
+      referencePackages: CATALOG,
+    });
+    expect(stMarysAuto.statutory_discount_type).toBe("senior");
+    expect(stMarysAuto.facility_ownership).toBe("private");
+    expect(stMarysAuto.senior_pwd_savings).toBeCloseTo(4000, 2);
+
+    // Explicit manual override to Regular & Government Hospital -> honored directly
+    const stMarysManualOverride = runAuditEngine(stMarysSanitized, {
+      auditId: "st-marys-manual-regular",
+      statutoryDiscountType: "regular",
+      eligibilitySnapshot: {
+        ...DEFAULT_ELIGIBILITY_SNAPSHOT,
+        facility_ownership: "government",
+      },
+      referencePackages: CATALOG,
+    });
+    expect(stMarysManualOverride.statutory_discount_type).toBe("regular");
+    expect(stMarysManualOverride.facility_ownership).toBe("government");
+    expect(stMarysManualOverride.senior_pwd_savings).toBe(0);
+
+    // 2. Manila Doctors Hospital (Arazo, Edna C. 54/F)
+    const manilaDoctorsSanitized = sanitizeExtractedBill({
+      hospital_name: "Manila Doctors Hospital",
+      patient_name: "Arazo, Edna C. 54/F",
+      admission_date: "2026-04-01",
+      discharge_date: "2026-04-03",
+      case_rate_codes_detected: [],
+      // Simulate false Senior flag from raw OCR to verify < 60 guard
+      is_senior_or_pwd: true,
+      statutory_discount_type: "senior",
+      line_items: [
+        {
+          id: "item-1",
+          description: "Semi-Private Room (2 days)",
+          category: "Room & Board",
+          quantity: 2,
+          unit_price: 5000,
+          total_amount: 10000,
+        },
+      ],
+      gross_total: 10000,
+      philhealth_total: 0,
+      senior_pwd_discount_total: 0,
+      net_balance_due: 10000,
+    });
+    expect(manilaDoctorsSanitized.patient_age).toBe(54);
+    expect(manilaDoctorsSanitized.statutory_discount_type).toBe("regular");
+    expect(manilaDoctorsSanitized.facility_ownership).toBe("private");
+
+    // Privilege: Auto + Facility: Auto -> resolves to Regular & Private Hospital
+    const manilaDoctorsAuto = runAuditEngine(manilaDoctorsSanitized, {
+      auditId: "manila-doctors-auto",
+      statutoryDiscountType: "auto",
+      eligibilitySnapshot: DEFAULT_ELIGIBILITY_SNAPSHOT,
+      referencePackages: CATALOG,
+    });
+    expect(manilaDoctorsAuto.statutory_discount_type).toBe("regular");
+    expect(manilaDoctorsAuto.facility_ownership).toBe("private");
+    expect(manilaDoctorsAuto.senior_pwd_savings).toBe(0);
+
+    // Explicit manual override to Senior on 54/F without OSCA/Senior text still respects < 60 guard
+    const manilaDoctorsManualSenior = runAuditEngine(manilaDoctorsSanitized, {
+      auditId: "manila-doctors-manual-senior",
+      statutoryDiscountType: "senior",
+      eligibilitySnapshot: DEFAULT_ELIGIBILITY_SNAPSHOT,
+      referencePackages: CATALOG,
+    });
+    expect(manilaDoctorsManualSenior.statutory_discount_type).toBe("regular");
+
+    // Explicit manual override to PWD on 54/F IS honored (no minimum age for PWD)
+    const manilaDoctorsManualPwd = runAuditEngine(manilaDoctorsSanitized, {
+      auditId: "manila-doctors-manual-pwd",
+      statutoryDiscountType: "pwd",
+      eligibilitySnapshot: DEFAULT_ELIGIBILITY_SNAPSHOT,
+      referencePackages: CATALOG,
+    });
+    expect(manilaDoctorsManualPwd.statutory_discount_type).toBe("pwd");
+    expect(manilaDoctorsManualPwd.senior_pwd_savings).toBeCloseTo(2000, 2);
+
+    // 3. PWD auto-detection (age < 60 with PWD ID / Person with Disability) & Government facility auto-detection
+    const pghPwdSanitized = sanitizeExtractedBill({
+      hospital_name: "Philippine General Hospital",
+      patient_name: "Santos, Ana (38/F – Person with Disability, PWD ID #2026-4411)",
+      admission_date: "2026-04-05",
+      discharge_date: "2026-04-07",
+      case_rate_codes_detected: [],
+      line_items: [
+        {
+          id: "item-1",
+          description: "Basic Charity Ward (2 days)",
+          category: "Room & Board",
+          quantity: 2,
+          unit_price: 1500,
+          total_amount: 3000,
+        },
+      ],
+      gross_total: 3000,
+      philhealth_total: 0,
+      senior_pwd_discount_total: 0,
+      net_balance_due: 3000,
+    });
+    expect(pghPwdSanitized.statutory_discount_type).toBe("pwd");
+    expect(pghPwdSanitized.facility_ownership).toBe("government");
+
+    const pghAuto = runAuditEngine(pghPwdSanitized, {
+      auditId: "pgh-pwd-auto",
+      statutoryDiscountType: "auto",
+      eligibilitySnapshot: DEFAULT_ELIGIBILITY_SNAPSHOT,
+      referencePackages: CATALOG,
+    });
+    expect(pghAuto.statutory_discount_type).toBe("pwd");
+    expect(pghAuto.facility_ownership).toBe("government");
+
+    // Explicit Private override on PGH -> applies override directly
+    const pghPrivateOverride = runAuditEngine(pghPwdSanitized, {
+      auditId: "pgh-private-override",
+      statutoryDiscountType: "auto",
+      eligibilitySnapshot: {
+        ...DEFAULT_ELIGIBILITY_SNAPSHOT,
+        facility_ownership: "private",
+      },
+      referencePackages: CATALOG,
+    });
+    expect(pghPrivateOverride.facility_ownership).toBe("private");
   });
 });

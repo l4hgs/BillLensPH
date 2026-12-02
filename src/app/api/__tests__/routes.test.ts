@@ -4,6 +4,8 @@ import { NextRequest } from "next/server";
 const mockGetUser = vi.fn();
 const mockFrom = vi.fn();
 const mockStorageRemove = vi.fn();
+const mockExtractMultiPageBillWithGemini = vi.fn();
+const mockLoadCandidatePackagesForBill = vi.fn();
 
 const mockSupabaseClient = {
   auth: {
@@ -23,6 +25,28 @@ const mockCreateClient = vi.fn(async () => mockSupabaseClient);
 vi.mock("@/lib/supabase/server", () => ({
   createClient: mockCreateClient,
 }));
+
+vi.mock("@/lib/gemini", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/gemini")>(
+    "@/lib/gemini"
+  );
+  return {
+    ...actual,
+    extractMultiPageBillWithGemini: (...args: unknown[]) =>
+      mockExtractMultiPageBillWithGemini(...args),
+  };
+});
+
+vi.mock("@/lib/packageCatalog", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/packageCatalog")>(
+    "@/lib/packageCatalog"
+  );
+  return {
+    ...actual,
+    loadCandidatePackagesForBill: (...args: unknown[]) =>
+      mockLoadCandidatePackagesForBill(...args),
+  };
+});
 
 function makePostRequest(url: string, body: string): NextRequest {
   return new NextRequest(url, {
@@ -188,5 +212,159 @@ describe("API Route Auth, Role & Validation Gates", () => {
     }
 
     consoleErrSpy.mockRestore();
+  });
+
+  it("wires 'auto' vs explicit privilege and facility_type overrides in POST /api/audit/ocr", async () => {
+    const { sanitizeExtractedBill } = await import("@/lib/gemini");
+    const { DEFAULT_ELIGIBILITY_SNAPSHOT } = await import("@/lib/auditEngine");
+    const { POST: postOcr } = await import("@/app/api/audit/ocr/route");
+
+    mockGetUser.mockResolvedValue({
+      data: { user: { id: "ocr-auto-user-1" } },
+    });
+    mockFrom.mockReturnValue({
+      select: () => ({ count: 10, error: null }),
+    });
+    mockLoadCandidatePackagesForBill.mockResolvedValue({
+      packages: [],
+      statutoryRule: undefined,
+      statutoryRules: [],
+      error: null,
+    });
+
+    // Valid tiny 1x1 PNG data payload so upload payload validation passes
+    const validPngBase64 =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    // 1. St. Mary's General Hospital (Age: 68 – Senior Citizen ID #SC-2026-8841) with Auto -> Senior (60+) & Private
+    mockExtractMultiPageBillWithGemini.mockResolvedValueOnce(
+      sanitizeExtractedBill({
+        is_hospital_bill: true,
+        hospital_name: "St. Mary's General Hospital",
+        patient_name: "Reyes, Jose (Age: 68 – Senior Citizen ID #SC-2026-8841)",
+        admission_date: "2026-03-10",
+        discharge_date: "2026-03-12",
+        case_rate_codes_detected: [],
+        line_items: [
+          {
+            id: "1",
+            description: "Private Room Accommodation",
+            category: "Room & Board",
+            quantity: 2,
+            unit_price: 5000,
+            total_amount: 10000,
+          },
+        ],
+        gross_total: 10000,
+        philhealth_total: 0,
+        senior_pwd_discount_total: 0,
+        net_balance_due: 10000,
+      })
+    );
+
+    const stMarysRes = await postOcr(
+      makePostRequest(
+        "http://localhost/api/audit/ocr",
+        JSON.stringify({
+          imageBase64: validPngBase64,
+          mimeType: "image/png",
+          statutoryDiscountType: "auto",
+          eligibilitySnapshot: DEFAULT_ELIGIBILITY_SNAPSHOT,
+        })
+      )
+    );
+    expect(stMarysRes.status).toBe(200);
+    const stMarysJson = await stMarysRes.json();
+    expect(stMarysJson.audit.statutory_discount_type).toBe("senior");
+    expect(stMarysJson.audit.facility_ownership).toBe("private");
+
+    // 2. Manila Doctors Hospital (Arazo, Edna C. 54/F) with Auto -> Regular & Private Hospital
+    mockExtractMultiPageBillWithGemini.mockResolvedValueOnce(
+      sanitizeExtractedBill({
+        is_hospital_bill: true,
+        hospital_name: "Manila Doctors Hospital",
+        patient_name: "Arazo, Edna C. 54/F",
+        admission_date: "2026-03-14",
+        discharge_date: "2026-03-16",
+        case_rate_codes_detected: [],
+        is_senior_or_pwd: true,
+        statutory_discount_type: "senior",
+        line_items: [
+          {
+            id: "1",
+            description: "Semi-Private Room",
+            category: "Room & Board",
+            quantity: 2,
+            unit_price: 4500,
+            total_amount: 9000,
+          },
+        ],
+        gross_total: 9000,
+        philhealth_total: 0,
+        senior_pwd_discount_total: 0,
+        net_balance_due: 9000,
+      })
+    );
+
+    const manilaDoctorsRes = await postOcr(
+      makePostRequest(
+        "http://localhost/api/audit/ocr",
+        JSON.stringify({
+          imageBase64: validPngBase64,
+          mimeType: "image/png",
+          statutoryDiscountType: "auto",
+          eligibilitySnapshot: DEFAULT_ELIGIBILITY_SNAPSHOT,
+        })
+      )
+    );
+    expect(manilaDoctorsRes.status).toBe(200);
+    const manilaDoctorsJson = await manilaDoctorsRes.json();
+    expect(manilaDoctorsJson.audit.statutory_discount_type).toBe("regular");
+    expect(manilaDoctorsJson.audit.facility_ownership).toBe("private");
+
+    // 3. Explicit manual overrides ('regular' on Senior SOA + 'government' on Private SOA)
+    mockExtractMultiPageBillWithGemini.mockResolvedValueOnce(
+      sanitizeExtractedBill({
+        is_hospital_bill: true,
+        hospital_name: "St. Mary's General Hospital",
+        patient_name: "Reyes, Jose (Age: 68 – Senior Citizen ID #SC-2026-8841)",
+        admission_date: "2026-03-10",
+        discharge_date: "2026-03-12",
+        case_rate_codes_detected: [],
+        line_items: [
+          {
+            id: "1",
+            description: "Private Room Accommodation",
+            category: "Room & Board",
+            quantity: 2,
+            unit_price: 5000,
+            total_amount: 10000,
+          },
+        ],
+        gross_total: 10000,
+        philhealth_total: 0,
+        senior_pwd_discount_total: 0,
+        net_balance_due: 10000,
+      })
+    );
+
+    const overrideRes = await postOcr(
+      makePostRequest(
+        "http://localhost/api/audit/ocr",
+        JSON.stringify({
+          imageBase64: validPngBase64,
+          mimeType: "image/png",
+          statutoryDiscountType: "regular",
+          eligibilitySnapshot: {
+            ...DEFAULT_ELIGIBILITY_SNAPSHOT,
+            facility_ownership: "government",
+          },
+        })
+      )
+    );
+    expect(overrideRes.status).toBe(200);
+    const overrideJson = await overrideRes.json();
+    expect(overrideJson.audit.statutory_discount_type).toBe("regular");
+    expect(overrideJson.audit.facility_ownership).toBe("government");
   });
 });

@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import {
   extractMultiPageBillWithGemini,
+  inferFacilityOwnershipFromHospitalName,
   type GeminiVisionOptions,
 } from "@/lib/gemini";
 import {
   normalizeEligibilitySnapshot,
-  normalizeStatutoryDiscountType,
+  normalizeStatutoryDiscountSelection,
   runAuditEngine,
 } from "@/lib/auditEngine";
 import { loadCandidatePackagesForBill } from "@/lib/packageCatalog";
@@ -19,6 +20,9 @@ import {
 import type { Json } from "@/lib/supabase/database.types";
 import type {
   EligibilitySnapshot,
+  FacilityOwnership,
+  FacilityOwnershipSelection,
+  StatutoryDiscountSelection,
   StatutoryDiscountType,
 } from "@/types/audit";
 
@@ -97,7 +101,11 @@ export async function POST(req: NextRequest) {
       pages,
       isSeniorOrPwd,
       statutoryDiscountType,
+      statutory_discount_type: statutoryDiscountTypeSnake,
+      facilityType,
+      facility_type: facilityTypeSnake,
       eligibilitySnapshot,
+      eligibility_snapshot: eligibilitySnapshotSnake,
     } = body as {
       auditId?: string;
       imageBase64?: string;
@@ -105,7 +113,11 @@ export async function POST(req: NextRequest) {
       pages?: InlinePagePayload[];
       isSeniorOrPwd?: boolean;
       statutoryDiscountType?: unknown;
+      statutory_discount_type?: unknown;
+      facilityType?: unknown;
+      facility_type?: unknown;
       eligibilitySnapshot?: unknown;
+      eligibility_snapshot?: unknown;
     };
 
     const targetAuditId = auditId || `audit-${Date.now()}`;
@@ -397,26 +409,41 @@ export async function POST(req: NextRequest) {
     }
 
     // 4. Run Automated PhilHealth & Statutory Audit Engine
-    const explicitType: StatutoryDiscountType | undefined =
-      statutoryDiscountType !== undefined
-        ? normalizeStatutoryDiscountType(statutoryDiscountType)
-        : existingRaw.statutory_discount_type !== undefined
-          ? normalizeStatutoryDiscountType(existingRaw.statutory_discount_type)
-          : typeof isSeniorOrPwd === "boolean"
-            ? isSeniorOrPwd
-              ? extractedData.statutory_discount_type === "pwd"
-                ? "pwd"
-                : "senior"
-              : "regular"
-            : typeof existingRaw.is_senior_or_pwd === "boolean"
-              ? existingRaw.is_senior_or_pwd
-                ? extractedData.statutory_discount_type === "pwd"
-                  ? "pwd"
-                  : "senior"
-                : "regular"
-              : undefined;
+    // When `statutory_discount_type` is `"auto"` (or omitted), delegate to Gemini Vision +
+    // `sanitizeExtractedBill()` + `runAuditEngine()` for auto-detection (with the `patient_age < 60`
+    // guard against false `"senior"` inference). When the user explicitly selects `"regular"`,
+    // `"senior"`, or `"pwd"`, pass it through as an explicit manual override (still subject to
+    // the `< 60` age guard for `"senior"` unless explicit Senior/OSCA text appears on the SOA).
+    const rawPrivilegeParam =
+      statutoryDiscountType ?? statutoryDiscountTypeSnake;
+    let privilegeSelection: StatutoryDiscountSelection;
+    if (rawPrivilegeParam !== undefined && rawPrivilegeParam !== null) {
+      privilegeSelection =
+        normalizeStatutoryDiscountSelection(rawPrivilegeParam);
+    } else if (typeof isSeniorOrPwd === "boolean") {
+      privilegeSelection = isSeniorOrPwd
+        ? extractedData.statutory_discount_type === "pwd"
+          ? "pwd"
+          : "senior"
+        : "regular";
+    } else if (
+      existingRaw.statutory_discount_type !== undefined &&
+      existingRaw.statutory_discount_type !== null
+    ) {
+      privilegeSelection = normalizeStatutoryDiscountSelection(
+        existingRaw.statutory_discount_type
+      );
+    } else if (typeof existingRaw.is_senior_or_pwd === "boolean") {
+      privilegeSelection = existingRaw.is_senior_or_pwd
+        ? extractedData.statutory_discount_type === "pwd"
+          ? "pwd"
+          : "senior"
+        : "regular";
+    } else {
+      privilegeSelection = "auto";
+    }
 
-    const fallbackFacilityOwnership =
+    const inferredFacilityOwnership: FacilityOwnership =
       extractedData.facility_ownership === "government" ||
       extractedData.facility_ownership === "private"
         ? extractedData.facility_ownership
@@ -424,28 +451,55 @@ export async function POST(req: NextRequest) {
               "government" ||
             extractedData.eligibility_snapshot?.facility_ownership === "private"
           ? extractedData.eligibility_snapshot.facility_ownership
-          : "private";
+          : inferFacilityOwnershipFromHospitalName(extractedData.hospital_name);
+
+    const rawFacilityParam = facilityType ?? facilityTypeSnake;
+    const normalizedFacilityParam: FacilityOwnershipSelection | undefined =
+      typeof rawFacilityParam === "string"
+        ? (() => {
+            const norm = rawFacilityParam.trim().toLowerCase();
+            if (norm === "government" || norm === "private" || norm === "auto") {
+              return norm;
+            }
+            return undefined;
+          })()
+        : undefined;
+
+    const rawEligibilityInput =
+      eligibilitySnapshot ??
+      eligibilitySnapshotSnake ??
+      existingRaw.eligibility_snapshot ??
+      extractedData.eligibility_snapshot;
+
+    const mergedEligibilityInput =
+      normalizedFacilityParam !== undefined
+        ? {
+            ...(rawEligibilityInput &&
+            typeof rawEligibilityInput === "object" &&
+            !Array.isArray(rawEligibilityInput)
+              ? (rawEligibilityInput as Record<string, unknown>)
+              : {}),
+            facility_ownership: normalizedFacilityParam,
+          }
+        : rawEligibilityInput;
 
     const resolvedEligibility: EligibilitySnapshot =
       normalizeEligibilitySnapshot(
-        eligibilitySnapshot ??
-          existingRaw.eligibility_snapshot ??
-          extractedData.eligibility_snapshot,
-        fallbackFacilityOwnership
+        mergedEligibilityInput,
+        inferredFacilityOwnership
       );
 
     const auditResult = runAuditEngine(extractedData, {
       auditId: targetAuditId,
-      statutoryDiscountType: explicitType,
-      isSeniorOrPwdOverride:
-        typeof isSeniorOrPwd === "boolean" ? isSeniorOrPwd : undefined,
+      statutoryDiscountType: privilegeSelection,
+      facilityType: normalizedFacilityParam,
       eligibilitySnapshot: resolvedEligibility,
       referencePackages: catalog.packages,
       statutoryRule: catalog.statutoryRule,
       statutoryRules: catalog.statutoryRules,
     });
 
-    // 5. Persist results
+    // 5. Persist results (always overwrite stale statutory_discount_type in Supabase)
     if (auditId && user) {
       const updatedRaw = {
         ...existingRaw,
@@ -458,12 +512,21 @@ export async function POST(req: NextRequest) {
         overrides: {},
       };
 
-      const fullUpdatePayload = {
+      const fullUpdatePayload: {
+        hospital_name: string;
+        total_billed: number;
+        estimated_out_of_pocket: number;
+        statutory_discount_type?: StatutoryDiscountType;
+        eligibility_snapshot?: Json;
+        raw_extracted_data: Json;
+        audit_results: Json;
+      } = {
         hospital_name: auditResult.hospital_name,
         total_billed: auditResult.gross_total,
         estimated_out_of_pocket: auditResult.fair_out_of_pocket,
+        statutory_discount_type: auditResult.statutory_discount_type,
         eligibility_snapshot: resolvedEligibility as unknown as Json,
-        raw_extracted_data: updatedRaw,
+        raw_extracted_data: updatedRaw as unknown as Json,
         audit_results: auditResult as unknown as Json,
       };
 
@@ -473,15 +536,37 @@ export async function POST(req: NextRequest) {
         .eq("id", auditId)
         .eq("user_id", user.id);
 
-      if (updateErr && /eligibility_snapshot/i.test(updateErr.message)) {
+      if (
+        updateErr &&
+        /eligibility_snapshot|statutory_discount_type/i.test(updateErr.message)
+      ) {
         const fallbackPayload = { ...fullUpdatePayload };
-        delete (fallbackPayload as Record<string, unknown>).eligibility_snapshot;
+        if (/statutory_discount_type/i.test(updateErr.message)) {
+          delete fallbackPayload.statutory_discount_type;
+        }
+        if (/eligibility_snapshot/i.test(updateErr.message)) {
+          delete fallbackPayload.eligibility_snapshot;
+        }
         const retry = await supabase
           .from("audits")
           .update(fallbackPayload)
           .eq("id", auditId)
           .eq("user_id", user.id);
         updateErr = retry.error;
+
+        if (
+          updateErr &&
+          /eligibility_snapshot|statutory_discount_type/i.test(updateErr.message)
+        ) {
+          delete fallbackPayload.statutory_discount_type;
+          delete fallbackPayload.eligibility_snapshot;
+          const retry2 = await supabase
+            .from("audits")
+            .update(fallbackPayload)
+            .eq("id", auditId)
+            .eq("user_id", user.id);
+          updateErr = retry2.error;
+        }
       }
 
       if (updateErr) {
