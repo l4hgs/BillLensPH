@@ -4,11 +4,9 @@ import React, { useEffect, useLayoutEffect, useState, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import {
-  Scan,
   ShieldCheck,
   CheckCircle2,
   ArrowRight,
-  Sparkles,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -400,70 +398,76 @@ function ScrollVectorBackdrop({ children }: { children: React.ReactNode }) {
   );
 }
 
-function HeroContent({ user, isZoomed = false }: { user: User | null; isZoomed?: boolean }) {
+function HeroContent({
+  user,
+  isZoomed = false,
+  focalWordRef,
+}: {
+  user: User | null;
+  isZoomed?: boolean;
+  focalWordRef?: React.RefObject<HTMLSpanElement | null>;
+}) {
   return (
-    <div className={`space-y-5 sm:space-y-8 w-full ${isZoomed ? "pointer-events-none select-none" : ""}`}>
-      {/* Crisp Monochromatic Badge */}
-      <div className="inline-flex items-center px-3 sm:px-4 py-1 sm:py-1.5 rounded-full bg-white/90 backdrop-blur-xs border border-slate-300 text-[11px] sm:text-xs font-semibold text-slate-800 shadow-2xs">
-        <span>Philippine Medical Billing Transparency</span>
-      </div>
-
-      {/* Display Headline: Fixed md:text-6xl so text and lens stay locked together across all desktop widths */}
-      <h1 className="text-3xl sm:text-5xl md:text-6xl font-extrabold tracking-[-0.03em] text-[#1E293B] leading-[1.14]">
-        Your hospital bill, <br className="hidden sm:inline" />
-        <span className="text-[#2563EB]">audited to the centavo.</span>
+    <div
+      className={`w-full text-left ${isZoomed ? "pointer-events-none select-none" : ""}`}
+    >
+      {/* Monolithic Editorial Display Headline */}
+      <h1 className="max-w-4xl text-[2.35rem] sm:text-5xl md:text-[3.85rem] lg:text-[4.65rem] font-extrabold tracking-[-0.04em] text-[#0F172A] leading-[1.03]">
+        Your hospital bill,
+        <br />
+        audited to the{" "}
+        <span
+          ref={!isZoomed ? focalWordRef : undefined}
+          className="relative inline-block text-[#0F172A]"
+        >
+          <span className="relative z-10">centavo.</span>
+          <span
+            aria-hidden="true"
+            className="absolute left-0 right-0 bottom-[0.05em] h-[0.1em] bg-[#2563EB]/30"
+          />
+        </span>
       </h1>
 
-      {/* Minimalist Subtitle */}
-      <p className="text-sm sm:text-lg text-slate-600 max-w-2xl mx-auto font-normal leading-relaxed">
-        Verify PhilHealth All-Case-Rates benefit caps, uncover unbundled surgical supplies, and enforce statutory Senior &amp; PWD exemptions in one clean scan.
+      {/* Concise Lead Copy */}
+      <p className="mt-6 sm:mt-8 text-base sm:text-lg text-slate-600 max-w-xl font-normal leading-relaxed">
+        Check PhilHealth case rates, unbundled charges, and Senior or PWD
+        discounts in one scan.
       </p>
 
-      {/* Solid High-Contrast CTAs */}
-      <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 sm:gap-3 pt-1 sm:pt-2">
-        <Link href="/scanner" className="w-full sm:w-auto" tabIndex={isZoomed ? -1 : undefined}>
+      {/* Primary + Secondary CTAs matching the closing CTA buttons */}
+      <div className="mt-7 sm:mt-9 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3">
+        <Link
+          href="/scanner"
+          className="w-full sm:w-auto"
+          tabIndex={isZoomed ? -1 : undefined}
+        >
           <Button
             size="md"
-            className="w-full sm:w-auto px-6 sm:px-7 py-2.5 sm:py-3 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold rounded-full text-xs sm:text-sm h-11 sm:h-12 gap-2 shadow-soft"
+            className="w-full sm:w-auto px-6 sm:px-7 py-2.5 sm:py-3 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold rounded-full text-xs sm:text-sm h-11 sm:h-12 shadow-soft gap-2"
           >
-            <Scan className="w-4 h-4 stroke-[2.2]" />
             <span>Scan Hospital Bill</span>
             <ArrowRight className="w-4 h-4 ml-0.5" />
           </Button>
         </Link>
 
-        <Link href="/rates" className="w-full sm:w-auto" tabIndex={isZoomed ? -1 : undefined}>
+        <Link
+          href="/rates"
+          className="w-full sm:w-auto"
+          tabIndex={isZoomed ? -1 : undefined}
+        >
           <Button
             variant="outline"
             size="md"
             className="w-full sm:w-auto px-5 sm:px-6 py-2.5 sm:py-3 bg-white text-slate-800 border-slate-300 hover:bg-slate-50 font-bold rounded-full text-xs sm:text-sm h-11 sm:h-12 shadow-2xs"
           >
-            <Sparkles className="w-4 h-4 mr-1.5 text-[#2563EB]" />
             <span>Browse PhilHealth Rates</span>
           </Button>
         </Link>
       </div>
 
-      {/* Auth / Status Cue */}
-      {user ? (
-        <div className="pt-1.5 text-xs text-slate-500 space-y-1">
-          <p className="truncate max-w-xs sm:max-w-md mx-auto">
-            Signed in as <span className="font-semibold text-slate-700 font-mono">{user.email}</span>
-          </p>
-          <div>
-            <Link
-              href="/audits"
-              className="inline-flex items-center gap-1 text-[#2563EB] font-bold hover:underline"
-              tabIndex={isZoomed ? -1 : undefined}
-            >
-              <span>View Your Audits</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
-        </div>
-      ) : (
-        <p className="text-xs text-slate-400 pt-1">
-          Free account required — sign in with Google or email to audit and save briefs.
+      {!user && (
+        <p className="mt-4 text-xs text-slate-400">
+          Free account required to save audits.
         </p>
       )}
     </div>
@@ -572,7 +576,9 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
     };
   }, [activeScenario]);
 
+  const heroSectionRef = useRef<HTMLElement>(null);
   const heroRef = useRef<HTMLDivElement>(null);
+  const focalWordRef = useRef<HTMLSpanElement>(null);
   const lensApertureRef = useRef<HTMLDivElement>(null);
   const lensFrameRef = useRef<HTMLDivElement>(null);
   const lensDomeRef = useRef<HTMLDivElement>(null);
@@ -580,9 +586,14 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
   const targetOffsetRef = useRef({ x: 0, y: 0 });
   const currentOffsetRef = useRef({ x: 0, y: 0 });
   const isHoveringHeroRef = useRef(false);
+  const isLensTrackingEnabledRef = useRef(false);
   const [displacementMapUrl, setDisplacementMapUrl] = useState<string | null>(
     () => cachedDisplacementMapUrl
   );
+  const [lensAnchorPos, setLensAnchorPos] = useState<{
+    left: number;
+    top: number;
+  } | null>(null);
   const [lensMetrics, setLensMetrics] = useState<{
     cx: number;
     cy: number;
@@ -591,6 +602,62 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
     heroH: number;
   } | null>(null);
   const lensMetricsRef = useRef(lensMetrics);
+
+  // Hide the right-side viewport scrollbar on the landing page and ensure lens cursor rules
+  // apply immediately (even across Turbopack CSS HMR) while preserving normal scrolling.
+  useIsomorphicLayoutEffect(() => {
+    if (typeof document === "undefined") return;
+    const html = document.documentElement;
+    const body = document.body;
+    html.classList.add("landing-no-scrollbar");
+    body.classList.add("landing-no-scrollbar");
+
+    const styleId = "billlens-landing-overrides";
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = `
+      html.landing-no-scrollbar,
+      body.landing-no-scrollbar {
+        -ms-overflow-style: none !important;
+        scrollbar-width: none !important;
+        overflow-x: clip !important;
+      }
+      html.landing-no-scrollbar::-webkit-scrollbar,
+      body.landing-no-scrollbar::-webkit-scrollbar {
+        display: none !important;
+        width: 0 !important;
+        height: 0 !important;
+        background: transparent !important;
+      }
+      html.hero-lens-cursor-hidden,
+      html.hero-lens-cursor-hidden *,
+      body.hero-lens-cursor-hidden,
+      body.hero-lens-cursor-hidden *,
+      .hero-lens-cursor-hidden,
+      .hero-lens-cursor-hidden * {
+        cursor: none !important;
+      }
+    `;
+
+    const clearLensCursor = () => {
+      html.classList.remove("hero-lens-cursor-hidden");
+      body.classList.remove("hero-lens-cursor-hidden");
+      heroSectionRef.current?.classList.remove("hero-lens-cursor-hidden");
+    };
+    window.addEventListener("blur", clearLensCursor);
+
+    return () => {
+      window.removeEventListener("blur", clearLensCursor);
+      clearLensCursor();
+      html.classList.remove("landing-no-scrollbar");
+      body.classList.remove("landing-no-scrollbar");
+      document.getElementById(styleId)?.remove();
+    };
+  }, []);
 
   useEffect(() => {
     lensMetricsRef.current = lensMetrics;
@@ -604,17 +671,42 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
     }
   }, [displacementMapUrl]);
 
-  // Track exact lens circle coordinates relative to the centered text container before first paint
+  // Track exact lens circle coordinates anchored to "centavo." inside the editorial hero
   useIsomorphicLayoutEffect(() => {
     const updateMetrics = () => {
-      if (!heroRef.current || !lensApertureRef.current) return;
-      const lensRect = lensApertureRef.current.getBoundingClientRect();
+      if (!heroRef.current || !lensApertureRef.current || !lensFrameRef.current)
+        return;
+
+      const heroRect = heroRef.current.getBoundingClientRect();
+      const frameWidth = lensFrameRef.current.offsetWidth;
+      const frameHeight = lensFrameRef.current.offsetHeight;
+
       // If hidden on mobile (< md), clear metrics so the zoom layer is unmounted
+      if (frameWidth === 0 || frameHeight === 0) {
+        setLensMetrics(null);
+        return;
+      }
+
+      // Anchor the lens aperture cleanly over "centavo." with the handle resting in open whitespace
+      // Aperture center inside the PNG frame sits at (26.8%, 37.1%)
+      if (focalWordRef.current) {
+        const wordRect = focalWordRef.current.getBoundingClientRect();
+        const targetCx = wordRect.left - heroRect.left + wordRect.width * 0.6;
+        const targetCy = wordRect.top - heroRect.top + wordRect.height * 0.2;
+        const anchorLeft = targetCx - frameWidth * 0.268;
+        const anchorTop = targetCy - frameHeight * 0.371;
+
+        lensFrameRef.current.style.left = `${anchorLeft.toFixed(1)}px`;
+        lensFrameRef.current.style.top = `${anchorTop.toFixed(1)}px`;
+        setLensAnchorPos({ left: anchorLeft, top: anchorTop });
+      }
+
+      const lensRect = lensApertureRef.current.getBoundingClientRect();
       if (lensRect.width === 0 || lensRect.height === 0) {
         setLensMetrics(null);
         return;
       }
-      const heroRect = heroRef.current.getBoundingClientRect();
+
       const ox = currentOffsetRef.current.x;
       const oy = currentOffsetRef.current.y;
 
@@ -631,14 +723,23 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
     const rafId = requestAnimationFrame(updateMetrics);
     window.addEventListener("resize", updateMetrics);
 
+    let cancelled = false;
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!cancelled) updateMetrics();
+      });
+    }
+
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(updateMetrics);
       if (heroRef.current) ro.observe(heroRef.current);
       if (lensApertureRef.current) ro.observe(lensApertureRef.current);
+      if (focalWordRef.current) ro.observe(focalWordRef.current);
     }
 
     return () => {
+      cancelled = true;
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", updateMetrics);
       ro?.disconnect();
@@ -651,7 +752,11 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
     const prefersReducedMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
     ).matches;
-    if (prefersReducedMotion) return;
+    if (prefersReducedMotion) {
+      isLensTrackingEnabledRef.current = false;
+      return;
+    }
+    isLensTrackingEnabledRef.current = true;
 
     let rafId = 0;
     const SS_FACTOR = 3;
@@ -690,19 +795,33 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
     return () => cancelAnimationFrame(rafId);
   }, []);
 
+  const setLensCursorVisibility = (hidden: boolean) => {
+    if (typeof document === "undefined") return;
+    const method = hidden ? "add" : "remove";
+    document.documentElement.classList[method]("hero-lens-cursor-hidden");
+    document.body.classList[method]("hero-lens-cursor-hidden");
+    heroSectionRef.current?.classList[method]("hero-lens-cursor-hidden");
+  };
+
   const handleHeroMouseMove = (e: React.MouseEvent<HTMLElement>) => {
     const metrics = lensMetricsRef.current;
-    if (!heroRef.current || !metrics) return;
+    if (!heroRef.current || !metrics || !isLensTrackingEnabledRef.current)
+      return;
     const heroRect = heroRef.current.getBoundingClientRect();
     const mx = e.clientX - heroRect.left;
     const my = e.clientY - heroRect.top;
 
-    const minX = -metrics.heroW * 0.62;
-    const maxX = 110;
-    const minY = -metrics.heroH * 0.42;
-    const maxY = metrics.heroH * 0.36;
+    const padX = metrics.r * 0.3;
+    const padY = metrics.r * 0.35;
+    const minX = padX - metrics.cx;
+    const maxX = metrics.heroW - padX - metrics.cx;
+    const minY = padY - metrics.cy;
+    const maxY = metrics.heroH - padY - metrics.cy;
 
-    isHoveringHeroRef.current = true;
+    if (!isHoveringHeroRef.current) {
+      isHoveringHeroRef.current = true;
+      setLensCursorVisibility(true);
+    }
     targetOffsetRef.current = {
       x: Math.max(minX, Math.min(maxX, mx - metrics.cx)),
       y: Math.max(minY, Math.min(maxY, my - metrics.cy)),
@@ -711,6 +830,7 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
 
   const handleHeroMouseLeave = () => {
     isHoveringHeroRef.current = false;
+    setLensCursorVisibility(false);
     targetOffsetRef.current = { x: 0, y: 0 };
   };
 
@@ -745,20 +865,28 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
     : 0;
 
   return (
-    <div className="w-full max-w-none space-y-16 sm:space-y-24 lg:space-y-36 pt-4 sm:pt-8 pb-16 sm:pb-24 overflow-x-clip">
+    <div
+      data-landing-page="true"
+      className="w-full max-w-none space-y-16 sm:space-y-24 lg:space-y-36 pt-4 sm:pt-8 pb-16 sm:pb-24"
+    >
       {/* =========================================================================
-          HERO SECTION: CENTERED TEXT WITH INTERACTIVE 3D CONVEX LENS ZOOM
+          HERO SECTION: EDITORIAL LAYOUT WITH INTERACTIVE 3D CONVEX LENS ZOOM
          ========================================================================= */}
       <section
+        ref={heroSectionRef}
+        onMouseEnter={handleHeroMouseMove}
         onMouseMove={handleHeroMouseMove}
         onMouseLeave={handleHeroMouseLeave}
-        className="relative overflow-x-clip pt-2 sm:pt-8 pb-6 sm:pb-16 text-center px-4 max-w-6xl mx-auto"
+        className="relative pt-6 sm:pt-12 lg:pt-16 pb-8 sm:pb-16 text-left px-4 max-w-7xl mx-auto"
       >
-        {/* Relative Text Container: The magnifying glass is anchored directly to this text block */}
-        <div ref={heroRef} className="animate-fade-slide-in motion-reduce:animate-none relative max-w-3xl mx-auto">
+        {/* Relative Editorial Container: The magnifying glass is anchored directly to this hero block */}
+        <div
+          ref={heroRef}
+          className="animate-fade-slide-in motion-reduce:animate-none relative w-full"
+        >
           {/* Layer 1: Base Interactive Content (100% Visible Outside Lens) */}
           <div className="relative z-0">
-            <HeroContent user={user} />
+            <HeroContent user={user} focalWordRef={focalWordRef} />
           </div>
 
           {/* Layer 2: 3x Supersampled True Spherical Convex Zoom Inside the Lens Aperture (Hidden on Mobile) */}
@@ -817,7 +945,7 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
                   height: `${lensDiameter}px`,
                   backgroundColor: "#F8FAFC",
                   boxShadow:
-                    "inset 0 0 35px rgba(37, 99, 235, 0.24), inset 0 4px 12px rgba(255, 255, 255, 0.95), inset 0 -6px 20px rgba(15, 23, 42, 0.24)",
+                    "inset 0 0 22px rgba(148, 163, 184, 0.14), inset 0 3px 10px rgba(255, 255, 255, 0.85), inset 0 -5px 16px rgba(15, 23, 42, 0.16)",
                 }}
                 aria-hidden="true"
               >
@@ -835,7 +963,7 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
                 >
                   <div
                     ref={lensContentRef}
-                    className="text-center"
+                    className="text-left"
                     style={{
                       width: `${lensMetrics.heroW}px`,
                       height: `${lensMetrics.heroH}px`,
@@ -847,24 +975,36 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
                   </div>
                 </div>
 
-                {/* 3D Convex Glass Dome Specular Glare & Spherical Shading */}
+                {/* Clear Optical Convex Glass Specular Glare & Subtle Spherical Shading */}
                 <div
                   className="absolute inset-0 rounded-full pointer-events-none"
                   style={{
                     background:
-                      "radial-gradient(circle at 35% 32%, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0.15) 30%, rgba(219, 234, 254, 0.2) 60%, rgba(37, 99, 235, 0.14) 82%, rgba(15, 23, 42, 0.25) 100%)",
+                      "radial-gradient(circle at 34% 30%, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.08) 32%, rgba(241, 245, 249, 0.06) 62%, rgba(37, 99, 235, 0.04) 84%, rgba(15, 23, 42, 0.16) 100%)",
                     boxShadow:
-                      "inset 0 0 30px rgba(37, 99, 235, 0.22), inset 0 4px 10px rgba(255, 255, 255, 0.9), inset 0 -6px 16px rgba(15, 23, 42, 0.2)",
+                      "inset 0 0 18px rgba(37, 99, 235, 0.05), inset 0 3px 8px rgba(255, 255, 255, 0.78), inset 0 -5px 14px rgba(15, 23, 42, 0.14)",
                   }}
                 />
               </div>
             </>
           )}
 
-          {/* Layer 3: Interactive Magnifying Glass Relative to Text (Hidden on Mobile) */}
+          {/* Layer 3: Interactive Magnifying Glass Anchored to Headline (Hidden on Mobile) */}
           <div
             ref={lensFrameRef}
-            className="hidden md:block absolute -right-[124px] top-[40%] -translate-y-1/2 w-[360px] h-[360px] pointer-events-none select-none z-20 will-change-transform"
+            className="hidden md:block absolute w-[300px] h-[300px] lg:w-[336px] lg:h-[336px] pointer-events-none select-none z-20 will-change-transform"
+            style={
+              lensAnchorPos
+                ? {
+                    left: `${lensAnchorPos.left.toFixed(1)}px`,
+                    top: `${lensAnchorPos.top.toFixed(1)}px`,
+                  }
+                : {
+                    left: "520px",
+                    top: "24px",
+                    opacity: 0,
+                  }
+            }
           >
             {/* Invisible anchor marking the circular lens aperture */}
             <div
@@ -888,7 +1028,7 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
                 unoptimized
                 loading="eager"
                 decoding="sync"
-                sizes="360px"
+                sizes="(min-width: 1024px) 336px, 300px"
                 className="object-contain"
               />
             </div>
@@ -1271,7 +1411,6 @@ export function HomeClient({ initialUser = null }: { initialUser?: User | null }
                 size="md"
                 className="w-full sm:w-auto px-6 sm:px-7 py-2.5 sm:py-3 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold rounded-full text-xs sm:text-sm h-11 sm:h-12 shadow-soft gap-2"
               >
-                <Scan className="w-4 h-4 stroke-[2.2]" />
                 <span>Audit a Statement Now</span>
                 <ArrowRight className="w-4 h-4 ml-0.5" />
               </Button>
